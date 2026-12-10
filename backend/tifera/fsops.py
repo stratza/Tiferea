@@ -6,11 +6,16 @@ is staged on TifEra's own filesystem.
 
 The exec protocol cannot half-close stdin, so commands that read from stdin
 use `head -c <n>` with an exact byte count instead of waiting for EOF.
+
+User-supplied paths always follow a `--` so a name like `-rf` is an operand,
+never an option (GNU coreutils and busybox both honour `--`).
 """
 
 import json
 import logging
+import re
 import shlex
+import threading
 import time
 from collections.abc import Iterator
 
@@ -54,15 +59,23 @@ def _connect(namespace: str, pod: str, container: str, argv: list[str], *,
                   binary=True, _preload_content=False)
 
 
+_NO_STATUS = "exec stream ended without an exit status (connection lost?)"
+
+
 def _exit_info(ws) -> tuple[int, str]:
+    """(exit code, message) from the exec status channel. The kubelet always
+    sends a status before closing, so a missing or unreadable one means the
+    stream was cut - report a failure, never a silent success."""
     try:
         raw = ws.read_channel(ERROR_CHANNEL)
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "replace")
-        status = json.loads(raw or "{}")
+        status = json.loads(raw) if raw else {}
     except Exception:  # noqa: BLE001
-        return 0, ""
-    if status.get("status") == "Success" or not status:
+        return 1, _NO_STATUS
+    if not isinstance(status, dict) or not status:
+        return 1, _NO_STATUS
+    if status.get("status") == "Success":
         return 0, ""
     code = 1
     for cause in (status.get("details") or {}).get("causes") or []:
@@ -156,7 +169,7 @@ def parse_ls_line(line: str) -> dict | None:
 
 
 def list_dir(namespace: str, pod: str, container: str, path: str) -> list[dict]:
-    out = _check(namespace, pod, container, ["ls", "-lnA", path], timeout=30)
+    out = _check(namespace, pod, container, ["ls", "-lnA", "--", path], timeout=30)
     entries = []
     for line in out.decode("utf-8", "replace").splitlines():
         e = parse_ls_line(line)
@@ -167,8 +180,18 @@ def list_dir(namespace: str, pod: str, container: str, path: str) -> list[dict]:
 
 def stat_mtime(namespace: str, pod: str, container: str, path: str) -> int | None:
     """Unix mtime via `stat -c %Y`; None when stat is unavailable/fails."""
+    return _stat_int(namespace, pod, container, path, "%Y")
+
+
+def stat_size(namespace: str, pod: str, container: str, path: str) -> int | None:
+    """File size in bytes via `stat -c %s`; None when stat is unavailable/fails."""
+    return _stat_int(namespace, pod, container, path, "%s")
+
+
+def _stat_int(namespace: str, pod: str, container: str, path: str,
+              fmt: str) -> int | None:
     code, out, _ = run(namespace, pod, container,
-                       ["stat", "-c", "%Y", path], timeout=15)
+                       ["stat", "-c", fmt, "--", path], timeout=15)
     if code != 0:
         return None
     try:
@@ -190,7 +213,7 @@ def exists(namespace: str, pod: str, container: str, path: str) -> bool:
 def read_file(namespace: str, pod: str, container: str, path: str,
               max_bytes: int) -> bytes:
     out = _check(namespace, pod, container,
-                 ["head", "-c", str(max_bytes + 1), path], timeout=30)
+                 ["head", "-c", str(max_bytes + 1), "--", path], timeout=30)
     if len(out) > max_bytes:
         raise ExecError(f"file larger than the {max_bytes} byte editor limit")
     return out
@@ -206,51 +229,121 @@ def write_file(namespace: str, pod: str, container: str, path: str,
 
 # -- download: streamed, directories as tar.gz -----------------------
 
+_FIRST_BYTE_TIMEOUT = 60
+
+
+def _stderr_text(ws) -> str:
+    try:
+        if ws.peek_stderr():
+            return ws.read_stderr().decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def download(namespace: str, pod: str, container: str, path: str,
              *, as_tar: bool) -> Iterator[bytes]:
+    """Stream a file (or a directory as tar.gz).
+
+    The first chunk is read before returning, so a command that fails up
+    front (permission denied, vanished path) raises ExecError - an HTTP
+    error - instead of a 200 with an empty body. A failure after streaming
+    has started can only be logged: the headers are already sent.
+    """
     if not exists(namespace, pod, container, path):
         raise ExecError(f"no such file or directory: {path}")
     if as_tar:
         parent, _, name = path.rstrip("/").rpartition("/")
-        argv = ["tar", "-cz", "-C", parent or "/", name or "/"]
+        argv = ["tar", "-cz", "-C", parent or "/", "--", name or "/"]
     else:
-        argv = ["cat", path]
+        argv = ["cat", "--", path]
     ws = _connect(namespace, pod, container, argv)
+
+    first = b""
+    try:
+        deadline = time.monotonic() + _FIRST_BYTE_TIMEOUT
+        while ws.is_open() and not first:
+            if time.monotonic() > deadline:
+                raise ExecError(f"{argv[0]} produced no output within "
+                                f"{_FIRST_BYTE_TIMEOUT}s")
+            ws.update(timeout=1)
+            if ws.peek_stdout():
+                first = ws.read_stdout()
+        if not first and ws.peek_stdout():
+            first = ws.read_stdout()
+        if not first and not ws.is_open():
+            code, msg = _exit_info(ws)
+            if code != 0:
+                err = _stderr_text(ws)
+                if _looks_shellless(err):
+                    raise NoShellError(_NO_SHELL_HINT)
+                raise ExecError(err or msg or f"{argv[0]} failed (exit {code})")
+    except BaseException:
+        ws.close()
+        raise
 
     def generate() -> Iterator[bytes]:
         try:
+            if first:
+                yield first
             while ws.is_open():
                 ws.update(timeout=1)
                 if ws.peek_stdout():
                     yield ws.read_stdout()
             if ws.peek_stdout():
                 yield ws.read_stdout()
+            code, msg = _exit_info(ws)
+            if code != 0:
+                log.warning("download of %s/%s/%s:%s ended with exit %d - the "
+                            "client received a truncated body: %s",
+                            namespace, pod, container, path, code,
+                            _stderr_text(ws) or msg)
         finally:
-            ws.close()
+            # An abandoned download is finalized wherever the generator is
+            # garbage-collected - possibly the event loop - and close() does a
+            # blocking close handshake. Never do that inline.
+            threading.Thread(target=_close_quietly, args=(ws,),
+                             name="exec-close", daemon=True).start()
 
     return generate()
+
+
+def _close_quietly(ws) -> None:
+    try:
+        ws.close()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # -- inline actions ---------------------------------------------------
 
 def mkdir(namespace: str, pod: str, container: str, path: str) -> None:
-    _check(namespace, pod, container, ["mkdir", "-p", path], timeout=15)
+    _check(namespace, pod, container, ["mkdir", "-p", "--", path], timeout=15)
 
 
 def rename(namespace: str, pod: str, container: str, src: str, dst: str) -> None:
-    _check(namespace, pod, container, ["mv", src, dst], timeout=30)
+    _check(namespace, pod, container, ["mv", "--", src, dst], timeout=30)
 
 
 def delete(namespace: str, pod: str, container: str, path: str) -> None:
     if path.rstrip("/") in ("", "/"):
         raise ExecError("refusing to delete /")
-    _check(namespace, pod, container, ["rm", "-rf", path], timeout=60)
+    _check(namespace, pod, container, ["rm", "-rf", "--", path], timeout=60)
+
+
+# Octal (644, 0755) or comma-separated symbolic clauses (u+x, go-w, a=rX,u+w).
+_MODE_RE = re.compile(
+    r"^(?:[0-7]{3,4}|[ugoa]*[+=-][rwxXst]*(?:,[ugoa]*[+=-][rwxXst]*)*)$")
+
+
+def valid_mode(mode: str) -> bool:
+    return bool(_MODE_RE.match(mode or ""))
 
 
 def chmod(namespace: str, pod: str, container: str, path: str, mode: str) -> None:
-    if not all(c in "01234567ugoarwxstX+-=," for c in mode):
+    if not valid_mode(mode):
         raise ExecError(f"invalid mode: {mode}")
-    _check(namespace, pod, container, ["chmod", mode, path], timeout=15)
+    _check(namespace, pod, container, ["chmod", mode, "--", path], timeout=15)
 
 
 # -- disk usage sampling (opt-in per request) ----------------------------------

@@ -42,6 +42,23 @@ def list_recordings() -> list[dict]:
     return out
 
 
+def target_namespace(title: str) -> str:
+    """Namespace of the recorded target, from a title "ns/pod/container (user)"."""
+    return (title or "").split("/", 1)[0]
+
+
+def header(name: str) -> dict | None:
+    path = _safe_path(name)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.loads(f.readline() or "{}")
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _safe_path(name: str) -> str | None:
     if not _NAME_RE.match(name):
         return None

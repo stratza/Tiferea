@@ -2,15 +2,19 @@
 palette (feature 5): Services, Deployments, StatefulSets, DaemonSets,
 ConfigMaps and Secrets. Names only - never values (secret data is masked in
 the describe endpoint). Cached briefly so repeated palette opens are cheap.
+Secrets are only listed when the ServiceAccount may (Helm rbac.allowSecrets).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 
 from kubernetes import client
+
+from . import config as cfg
 
 log = logging.getLogger("tifera.resources")
 
@@ -64,7 +68,8 @@ class ResourceIndex:
 
         grab("Service", core.list_service_for_all_namespaces)
         grab("ConfigMap", core.list_config_map_for_all_namespaces)
-        grab("Secret", core.list_secret_for_all_namespaces)
+        if cfg.LIST_SECRETS:
+            grab("Secret", core.list_secret_for_all_namespaces)
         grab("Deployment", apps.list_deployment_for_all_namespaces)
         grab("StatefulSet", apps.list_stateful_set_for_all_namespaces)
         grab("DaemonSet", apps.list_daemon_set_for_all_namespaces)
@@ -125,10 +130,73 @@ def replace_object(kind: str, namespace: str, name: str, body: dict):
     return getattr(api_cls(), method)(name, namespace, body)
 
 
+MASK = "***"
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+
+
+def _mask_values(obj: dict, fields: tuple[str, ...]) -> None:
+    for field in fields:
+        if isinstance(obj.get(field), dict):
+            obj[field] = dict.fromkeys(obj[field], MASK)
+
+
+def _rewrite_last_applied(data: dict, fn) -> None:
+    """Apply `fn` to the parsed last-applied-configuration annotation. Unparseable
+    annotations are replaced outright - never passed through."""
+    annotations = (data.get("metadata") or {}).get("annotations")
+    if not isinstance(annotations, dict) or LAST_APPLIED not in annotations:
+        return
+    try:
+        applied = json.loads(annotations[LAST_APPLIED])
+        if not isinstance(applied, dict):
+            raise ValueError("not an object")
+        fn(applied)
+        annotations[LAST_APPLIED] = json.dumps(applied, separators=(",", ":"))
+    except (TypeError, ValueError):
+        annotations[LAST_APPLIED] = MASK
+
+
 def mask_secret(data: dict) -> dict:
-    """Replace Secret values with placeholders (never expose secret data)."""
+    """Replace Secret values with placeholders (never expose secret data).
+
+    `kubectl apply` stores the whole applied manifest - data included - in the
+    last-applied-configuration annotation, so it is masked too."""
     if data.get("kind") == "Secret":
-        for field in ("data", "stringData"):
-            if isinstance(data.get(field), dict):
-                data[field] = {k: "***" for k in data[field]}
+        _mask_values(data, ("data", "stringData"))
+        _rewrite_last_applied(data, lambda a: _mask_values(a, ("data", "stringData")))
+    return data
+
+
+def _pod_specs(obj: dict) -> list[dict]:
+    spec = obj.get("spec") or {}
+    out = []
+    template = (spec.get("template") or {}).get("spec")
+    if isinstance(template, dict):
+        out.append(template)            # Deployment / StatefulSet / DaemonSet / RS
+    if "containers" in spec:
+        out.append(spec)                # Pod
+    return out
+
+
+def _mask_env(obj: dict) -> None:
+    for pod_spec in _pod_specs(obj):
+        for key in ("containers", "initContainers", "ephemeralContainers"):
+            for c in pod_spec.get(key) or []:
+                for env in c.get("env") or []:
+                    if isinstance(env, dict) and "value" in env:
+                        env["value"] = MASK
+
+
+def redact_for_viewer(data: dict) -> dict:
+    """Viewers get the shape of an object, not its configuration values:
+    ConfigMap data and literal container env values routinely hold
+    credentials even though they shouldn't. Applied on top of mask_secret."""
+    mask_secret(data)
+    kind = data.get("kind")
+    if kind == "ConfigMap":
+        _mask_values(data, ("data", "binaryData"))
+        _rewrite_last_applied(data, lambda a: _mask_values(a, ("data", "binaryData")))
+    else:
+        _mask_env(data)
+        _rewrite_last_applied(data, _mask_env)
     return data

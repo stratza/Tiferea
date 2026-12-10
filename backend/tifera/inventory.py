@@ -87,30 +87,48 @@ class InventoryWatcher:
         with self._lock:
             return list(self._pods.values())
 
+    def count(self) -> int:
+        with self._lock:
+            return len(self._pods)
+
     def _run(self) -> None:
+        """LIST once, then keep re-watching from the last resourceVersion seen
+        (bookmarks keep it fresh on quiet clusters). A full LIST + snapshot
+        broadcast happens only at start, after 410 Gone, or after an error -
+        not every time the 5-minute watch window ends, which on a large
+        cluster meant re-listing every pod every 5 minutes."""
         v1 = client.CoreV1Api()
+        resource_version: str | None = None
         while not self._stop.is_set():
-            resource_version = self._resync(v1)
             if resource_version is None:
-                time.sleep(5)
-                continue
+                resource_version = self._resync(v1)
+                if resource_version is None:
+                    self._stop.wait(5)
+                    continue
+            w = watch.Watch()
             try:
-                w = watch.Watch()
                 for event in w.stream(v1.list_pod_for_all_namespaces,
                                       resource_version=resource_version,
+                                      allow_watch_bookmarks=True,
                                       timeout_seconds=300):
                     if self._stop.is_set():
                         return
+                    if event["type"] == "BOOKMARK":
+                        continue   # only advances w.resource_version
                     self._apply(event["type"], event["object"])
+                # Window ended normally: resume from where it left off.
+                resource_version = w.resource_version or resource_version
             except client.ApiException as exc:
+                resource_version = None
                 if exc.status == 410:  # resourceVersion too old - full resync
                     log.info("watch expired, resyncing")
                 else:
                     log.warning("pod watch error: %s", exc)
-                    time.sleep(5)
+                    self._stop.wait(5)
             except Exception as exc:  # noqa: BLE001
+                resource_version = None
                 log.warning("pod watch dropped: %s", exc)
-                time.sleep(5)
+                self._stop.wait(5)
 
     def _resync(self, v1) -> str | None:
         started = time.monotonic()

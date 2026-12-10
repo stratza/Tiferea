@@ -28,8 +28,9 @@ class SnippetStore:
 
     def open(self) -> None:
         os.makedirs(cfg.DATA_DIR, exist_ok=True)
+        # Shares the file with the action log; wait out its write lock.
         self._conn = sqlite3.connect(os.path.join(cfg.DATA_DIR, "tifera.db"),
-                                     check_same_thread=False)
+                                     check_same_thread=False, timeout=10)
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 

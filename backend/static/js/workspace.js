@@ -3,7 +3,7 @@
 // fresh sessions (the old PTYs are gone), views come back as-is.
 
 import { onTabsChange, restoreList } from './tabs.js';
-import { podByName } from './state.js';
+import { canKubectl, podByName } from './state.js';
 import { openTerminal } from './terminal.js';
 import { openFiles } from './files.js';
 import { openLogs } from './logsview.js';
@@ -32,7 +32,7 @@ function dispatch(d) {
     case 'files': return openFiles(d.ns, d.pod, d.ctr);
     case 'logs': return openLogs(d.ns, d.pod, d.ctrs || []);
     case 'pod': { const p = podByName(d.ns, d.name); if (p) openPod(p); return; }
-    case 'kubectl': return openKubectl();
+    case 'kubectl': return canKubectl() ? openKubectl() : undefined;
     case 'metrics': return openMetrics();
     case 'topology': return openTopology();
     case 'events': return openEventsFeed();

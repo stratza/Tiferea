@@ -35,9 +35,13 @@ def _owner(pod) -> tuple[str, str] | None:
     if not ref:
         return None
     kind, name = ref.kind, ref.name
-    if kind == "ReplicaSet" and "-" in name:
-        # Pod-template-hash heuristic: show the Deployment, not the RS.
-        kind, name = "Deployment", name.rsplit("-", 1)[0]
+    if kind == "ReplicaSet":
+        # A Deployment's ReplicaSets are named <deployment>-<pod-template-hash>
+        # and their pods carry that hash as a label; a standalone ReplicaSet's
+        # pods do not, and it stays a ReplicaSet.
+        tmpl_hash = (pod.metadata.labels or {}).get("pod-template-hash")
+        if tmpl_hash and name.endswith(f"-{tmpl_hash}"):
+            kind, name = "Deployment", name[:-len(tmpl_hash) - 1]
     return kind, name
 
 
@@ -92,8 +96,10 @@ def summary() -> dict:
     return {"namespaces": sorted(stats.values(), key=lambda s: s["name"])}
 
 
-def graph(namespace: str, include_mounts: bool = False) -> dict:
-    """Workload-aggregated graph for one namespace."""
+def graph(namespace: str, include_mounts: bool = False,
+          include_secrets: bool = True) -> dict:
+    """Workload-aggregated graph for one namespace. include_secrets=False
+    (viewers) leaves Secret mounts out entirely - not even their names."""
     v1 = client.CoreV1Api()
     pods = v1.list_namespaced_pod(namespace).items
     services = v1.list_namespaced_service(namespace).items
@@ -125,7 +131,7 @@ def graph(namespace: str, include_mounts: bool = False) -> dict:
                 ref = None
                 if vol.config_map:
                     ref = ("ConfigMap", vol.config_map.name)
-                elif vol.secret:
+                elif vol.secret and include_secrets:
                     ref = ("Secret", vol.secret.secret_name)
                 if ref and ref[1]:
                     cid = f"{ref[0].lower()}:{namespace}/{ref[1]}"

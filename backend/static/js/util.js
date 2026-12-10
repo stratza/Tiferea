@@ -106,6 +106,13 @@ function initClient() {
 
 export const client = initClient();
 
+// A fresh browser identity per sign-in, so a different user on the same
+// browser never inherits the previous user's client ID.
+export function rotateClientId() {
+  client.id = randomId();
+  localStorage.setItem('tifera.clientId', client.id);
+}
+
 export function clientLabel() {
   return client.name || client.id.slice(0, 6);
 }
@@ -127,5 +134,5 @@ export const qsClient = () =>
   `clientId=${client.id}&clientName=${encodeURIComponent(client.name)}`;
 
 export function sessionLabel(s) {
-  return s.clientName || s.clientId.slice(0, 6);
+  return s.owner || s.clientName || (s.clientId || '').slice(0, 6) || 'someone';
 }

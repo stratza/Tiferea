@@ -3,8 +3,8 @@
 // "hide finished" toggle strip completed jobs, helm hooks and evicted pods.
 // Containers render as chips; presence, join-shared, bulk-select all live here.
 
-import { $, api, client, el, fmtAge, qsClient, sessionLabel, toast } from './util.js';
-import { canOperate, isSelfPod, on, state } from './state.js';
+import { $, api, el, fmtAge, qsClient, sessionLabel, toast } from './util.js';
+import { canOperate, isMine, isSelfPod, on, state } from './state.js';
 import { joinSession, openTerminal } from './terminal.js';
 import { openLogs } from './logsview.js';
 import { openFiles } from './files.js';
@@ -163,14 +163,14 @@ function renderControls(counts) {
 function containerChip(p, c) {
   const target = `${p.namespace}/${p.name}/${c.name}`;
   const sessions = state.presence.get(target) || [];
-  const shared = sessions.find((x) => x.shared && x.clientId !== client.id);
+  const shared = sessions.find((x) => x.shared && !isMine(x));
   const op = canOperate();
   // Viewers get a static chip (no shell/logs/files/join).
   const actions = op ? el('span', { class: 'chip-actions' },
     el('button', { title: 'Logs', onclick: (e) => { e.stopPropagation(); openLogs(p.namespace, p.name, [c.name]); } }, '📜'),
     el('button', { title: 'Files', onclick: (e) => { e.stopPropagation(); openFiles(p.namespace, p.name, c.name); } }, '📁'),
     shared ? el('button', { class: 'chip-join', title: `Join ${sessionLabel(shared)}'s shared session`,
-                            onclick: (e) => { e.stopPropagation(); joinSession(p.namespace, p.name, c.name, shared.sessionId, shared.clientName); } }, '🔗') : null) : null;
+                            onclick: (e) => { e.stopPropagation(); joinSession(p.namespace, p.name, c.name, shared.sessionId, sessionLabel(shared)); } }, '🔗') : null) : null;
   return el(op ? 'button' : 'span', {
     class: `ctr-chip state-${c.state} ${op ? '' : 'readonly'}`,
     title: op ? `${c.name} · ${c.state}${c.ready ? '' : ' (not ready)'} - click to open a shell`

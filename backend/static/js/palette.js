@@ -2,7 +2,7 @@
 // jump-to-view commands. Keyboard-driven, overlay, closes on Esc / click-out.
 
 import { $, api, el } from './util.js';
-import { canOperate, state } from './state.js';
+import { canKubectl, canOperate, state } from './state.js';
 import { openTerminal } from './terminal.js';
 import { openPod } from './podpanel.js';
 import { openDescribe } from './describe.js';
@@ -36,8 +36,10 @@ function views() {
     { icon: '🕸', title: 'Topology', sub: 'view', run: openTopology },
     { icon: '🔔', title: 'Events', sub: 'view', run: openEventsFeed },
   ];
-  if (canOperate()) {
+  if (canKubectl()) {
     v.unshift({ icon: '⎈', title: 'Kubectl', sub: 'in-cluster console', run: openKubectl });
+  }
+  if (canOperate()) {
     v.push({ icon: '🧾', title: 'Actions', sub: 'action log', run: openActions },
            { icon: '✂', title: 'Snippets', sub: 'view', run: openSnippets },
            { icon: '🎬', title: 'Recordings', sub: 'session playback', run: openRecordings });

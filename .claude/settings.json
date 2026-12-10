@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git grep:*)",
+      "Bash(python -m pytest:*)",
+      "Bash(PYTHONPATH=backend python -m pytest:*)",
+      "Bash(node --check:*)",
+      "Bash(node --input-type=module --check:*)"
+    ],
+    "deny": [
+      "Read(**/kubeconfig*)",
+      "Read(**/*.kubeconfig)",
+      "Read(**/k3s.yaml)",
+      "Read(**/.env)",
+      "Read(**/.env.*)"
+    ]
+  }
+}

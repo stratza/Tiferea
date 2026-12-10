@@ -1,5 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
-# Restricts who can reach the console - the only access control TifEra has.
+# Restricts who can reach the console at all (network layer, in addition to
+# TifEra's login and roles).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

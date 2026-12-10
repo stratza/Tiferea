@@ -18,9 +18,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "services", "endpoints", "events", "nodes", "namespaces"]
     verbs: ["get", "list", "watch"]
-  # Command-palette search & describe (names only; Secret values are masked).
+  # Command-palette search & describe. Secret names only, values masked -
+  # but RBAC cannot grant "names only" (rbac.allowSecrets).
   - apiGroups: [""]
-    resources: ["configmaps", "secrets"]
+    resources: {{ if .Values.rbac.allowSecrets }}["configmaps", "secrets"]{{ else }}["configmaps"]{{ end }}
     verbs: ["get", "list"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
@@ -34,10 +35,11 @@ rules:
     resources: ["deployments", "statefulsets", "daemonsets"]
     verbs: ["update"]
   {{- end }}
-  # WebSocket clients open exec/portforward with GET (verb "get");
-  # SPDY clients like kubectl use POST (verb "create"). Both are needed.
+  # WebSocket clients open exec with GET (verb "get"); SPDY clients like
+  # kubectl use POST (verb "create"). Both are needed. No pods/attach or
+  # pods/portforward: nothing uses them.
   - apiGroups: [""]
-    resources: ["pods/exec", "pods/attach", "pods/portforward"]
+    resources: ["pods/exec"]
     verbs: ["get", "create"]
   # Ephemeral debug containers are added with PATCH.
   - apiGroups: [""]
@@ -92,8 +94,8 @@ rules:
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["tifera-auth"]
-    verbs: ["get", "update", "patch"]
+    resourceNames: [{{ include "tifera.authSecret" . | quote }}]
+    verbs: ["get", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

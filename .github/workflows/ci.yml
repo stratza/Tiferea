@@ -12,8 +12,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt pytest
+      - name: Install dependencies (hashed lock, same as the image)
+        run: |
+          pip install --require-hashes -r backend/requirements.lock
+          pip install pytest httpx ruff
+      - name: Lint
+        run: ruff check backend .github/scripts
       - name: Unit tests (includes the outside-cluster refusal test)
         run: pytest backend/tests -q
         env:
@@ -21,9 +25,38 @@ jobs:
       - name: Frontend syntax check
         run: |
           for f in backend/static/js/*.js; do
-            cp "$f" /tmp/check.mjs
-            node --check /tmp/check.mjs
+            node --input-type=module --check < "$f" || { echo "FAIL $f"; exit 1; }
           done
+      - name: Versions agree (__init__, Chart, manifest, README)
+        run: python .github/scripts/check_versions.py
+
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: azure/setup-helm@v4
+      - name: Install dependencies
+        run: pip install --require-hashes -r backend/requirements.lock
+      - name: helm lint
+        run: helm lint deploy/helm/tifera
+      - name: helm template (defaults and non-default options)
+        run: |
+          helm template tifera deploy/helm/tifera -n tifera > /tmp/chart.yaml
+          helm template tifera deploy/helm/tifera -n tifera \
+            --set rbac.allowSecrets=false --set rbac.allowApply=false \
+            --set rbac.allowPodDelete=false --set networkPolicy.enabled=true \
+            --set config.anonymousViewer=true --set config.kubectlMinRole=operator \
+            --set config.recordSessions=true --set service.type=NodePort > /dev/null
+          if helm template tifera deploy/helm/tifera --set config.kubectlMinRole=viewer > /dev/null 2>&1; then
+            echo "kubectlMinRole=viewer must be rejected"; exit 1
+          fi
+      - name: RBAC drift (manifest vs chart vs REQUIRED_ACCESS)
+        run: python .github/scripts/check_rbac.py deploy/tifera.yaml /tmp/chart.yaml
+        env:
+          PYTHONPATH: backend
 
   image:
     runs-on: ubuntu-latest

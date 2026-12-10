@@ -26,7 +26,7 @@
 Two invariants define it:
 
 - 🔒 **In-cluster only** - all cluster credentials come from the pod environment; run the image anywhere else and it exits in 5s (no bypass, CI-enforced).
-- 👤 **Login + roles** - first run bootstraps an admin; users are **Admin / Operator / Viewer**, enforced server-side. A Viewer sees only non-sensitive data (no shells, files, kubectl, logs, Secrets or writes).
+- 👤 **Login + roles** - first run bootstraps an admin; users are **Admin / Operator / Viewer**, enforced server-side. A Viewer sees only non-sensitive data (no shells, files, kubectl, logs, Secrets or writes; ConfigMap data and env values redacted).
 
 > [!IMPORTANT]
 > TifEra terminates no TLS - keep the Service ClusterIP (`kubectl port-forward`) or front it with a TLS proxy. See [SECURITY.md](SECURITY.md).
@@ -44,7 +44,7 @@ Two invariants define it:
 | 🕸 | **Topology** | Namespace overview cards → workload-aggregated Services→Workloads graph → click-to-focus with pods; search, problems-only filter, readable at any cluster size |
 | 👥 | **Multi-operator** | Presence badges, **shared sessions** (join a colleague's live shell), edit-conflict warnings |
 | 🔍 | **Command palette** | `Ctrl+K` to find pods/containers/resources or jump to any view |
-| ⎈ | **kubectl console** | Rancher-style in-cluster kubectl shell (bounded by TifEra's RBAC) |
+| ⎈ | **kubectl console** | Rancher-style in-cluster kubectl shell (bounded by TifEra's RBAC; admin-only by default) |
 | 🔐 | **Auth** | First-run admin in a k8s Secret, scrypt passwords, HMAC sessions, roles enforced server-side |
 | 🧾 | **Accountability** | Action log (JSONL export) + optional session recording with in-browser playback |
 | 🛠 | **Tools** | Pod restart, bulk actions, YAML edit & apply (Secrets masked), events, snippets, broadcast input |
@@ -71,7 +71,7 @@ kubectl apply -f deploy/tifera.yaml
 kubectl -n tifera port-forward svc/tifera 8080:80
 ```
 
-On first visit you create the admin account; after that, sign in or continue as a read-only Viewer. Needs a default StorageClass (RWO PVC); `metrics-server` is optional.
+On first visit you create the admin account (do it right away - until then, whoever opens the console first claims it); after that, users sign in. Anonymous read-only viewing is opt-in (`TIFERA_ANONYMOUS_VIEWER=1`). Needs a default StorageClass (RWO PVC); `metrics-server` is optional.
 
 <details>
 <summary><b>⚙️ Configuration (env vars)</b></summary>
@@ -88,6 +88,18 @@ On first visit you create the admin account; after that, sign in or continue as 
 | `TIFERA_METRICS_INTERVAL` | `15` | metrics poll seconds |
 | `TIFERA_AUTH_SECRET` | `tifera-auth` | k8s Secret holding users + session key |
 | `TIFERA_SESSION_TTL` | `43200` | login session lifetime, seconds |
+| `TIFERA_ANONYMOUS_VIEWER` | off | `1` = allow "Continue as Viewer" without an account |
+| `TIFERA_KUBECTL_MIN_ROLE` | `admin` | role needed for the kubectl console (`admin` or `operator`); it runs as TifEra's ServiceAccount |
+| `TIFERA_LIST_SECRETS` | on | `0` = don't list Secret names (pair with Helm `rbac.allowSecrets: false`) |
+| `TIFERA_MAX_SESSIONS_PER_USER` | `32` | open terminal sessions per user |
+| `TIFERA_MAX_KUBECTL_PER_USER` | `4` | kubectl consoles per user |
+| `TIFERA_REPLAY_BYTES` | `2097152` | per-session scrollback replayed on reattach, bytes |
+| `TIFERA_WS_BACKLOG_BYTES` | `8388608` | unsent output per browser socket before it is cut off (terminals) or throttled (logs, kubectl) |
+| `TIFERA_UPLOAD_CHUNK_LIMIT` | `16777216` | max body of one upload request, bytes |
+| `TIFERA_EDIT_MAX` | `1048576` | largest file the built-in editor opens/saves, bytes |
+| `TIFERA_ACTIONLOG_RETENTION_DAYS` | `90` | action-log entries older than this are pruned |
+| `TIFERA_CAST_RETENTION_DAYS` | `14` | session recordings older than this are pruned |
+| `TIFERA_THREADPOOL` | `100` | worker threads for blocking k8s/exec calls |
 
 Helm exposes these via `values.yaml` (`config.*`, `persistence.*`, `rbac.*`, `networkPolicy.*`).
 </details>
@@ -97,7 +109,7 @@ Helm exposes these via `values.yaml` (`config.*`, `persistence.*`, `rbac.*`, `ne
 
 At runtime TifEra pulls nothing (kubectl + xterm.js are baked in); only the build and image distribution need internet.
 
-1. **Build** on a connected machine: `docker build -t tifera:0.3.5 backend` (add `--build-arg KUBECTL_VERSION=v1.31.4` to pin kubectl; `docker buildx --platform ...` for other arches).
+1. **Build** on a connected machine: `docker build -t tifera:0.3.5 backend` (kubectl is pinned and checksum-verified; for another version pass `KUBECTL_VERSION` plus `KUBECTL_SHA256_AMD64`/`KUBECTL_SHA256_ARM64`; `docker buildx --platform ...` for other arches).
 2. **Move it in** - push to an internal registry, or `docker save … | ` copy `| sudo k3s ctr images import …` (or `kind load image-archive`).
 3. **Mirror the one runtime image** - the debug container (default `busybox:1.36`); mirror it and set `TIFERA_DEBUG_IMAGE` / Helm `config.debugImage`, or skip it.
 4. **Deploy** with the image rewritten: `sed 's#image: tifera:0.3.5#image: registry.internal/tifera:0.3.5#' deploy/tifera.yaml | kubectl apply -f -`, or Helm `--set image.repository=…,image.tag=0.3.5`.
@@ -122,8 +134,8 @@ deploy/           single-file manifest + Helm chart
 ## 🧑‍💻 Development
 
 ```sh
-pip install -r backend/requirements.txt pytest
-PYTHONPATH=backend pytest backend/tests -q
+pip install --require-hashes -r backend/requirements.lock && pip install pytest httpx ruff
+PYTHONPATH=backend pytest backend/tests -q && ruff check backend .github/scripts
 ```
 
 There's deliberately no way to run against a remote cluster from a workstation - develop against a local cluster (kind/k3d/k3s) by building and loading the image. See [CONTRIBUTING.md](CONTRIBUTING.md) (incl. building in-cluster with Kaniko when you have no local Docker).

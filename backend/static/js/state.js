@@ -11,6 +11,7 @@ export const state = {
   rbac: null,             // null = check running, [] = ok, [...] = missing
   connected: false,
   user: null,             // { username, role } once authenticated
+  kubectlRole: 'admin',   // minimum role for the kubectl console (server-set)
 };
 
 const ROLE_LEVEL = { viewer: 1, operator: 2, admin: 3 };
@@ -18,6 +19,14 @@ export function role() { return state.user ? state.user.role : 'viewer'; }
 export function canOperate() { return ROLE_LEVEL[role()] >= ROLE_LEVEL.operator; }
 export function isAdmin() { return role() === 'admin'; }
 export function isViewer() { return role() === 'viewer'; }
+export function canKubectl() {
+  return ROLE_LEVEL[role()] >= (ROLE_LEVEL[state.kubectlRole] || ROLE_LEVEL.admin);
+}
+// Sessions are owned by the signed-in user (presence carries the owner's
+// username; the browser's client ID is no longer broadcast).
+export function isMine(session) {
+  return !!state.user && session.owner === state.user.username;
+}
 
 const handlers = {};
 

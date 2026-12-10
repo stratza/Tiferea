@@ -13,7 +13,7 @@ image:
 imagePullSecrets: []
 
 service:
-  type: ClusterIP    # NodePort/LoadBalancer widens who holds full operator power
+  type: ClusterIP    # NodePort/LoadBalancer exposes the login page beyond the cluster (no TLS!)
   port: 80
 
 replicaCount: 1      # keep 1: single ReadWriteOnce PVC
@@ -40,6 +40,10 @@ persistence:
   existingClaim: ""  # use a pre-created PVC instead
 
 rbac:
+  # The command palette lists Secret *names*, but RBAC cannot grant "names
+  # only": this is cluster-wide read access to every Secret value. Disable to
+  # grant no Secret access at all (the palette then lists no Secrets).
+  allowSecrets: true
   # The pod-restart quick action needs `delete pods`; disable to drop it.
   allowPodDelete: true
   # YAML apply/edit from the console needs `update` on workloads/configmaps/
@@ -59,6 +63,18 @@ networkPolicy:
   #             tifera.stratza.dev/console-access: "allowed"
 
 config:
+  # "Continue as Viewer" without an account. Viewers read workload specs
+  # (ConfigMap data and env values redacted), so this is off by default.
+  anonymousViewer: false
+  # The kubectl console runs as TifEra's ServiceAccount (it can read every
+  # Secret the ClusterRole allows): admin (default) or operator.
+  kubectlMinRole: admin
+  # Users + session signing key. Give each release in one namespace its own.
+  authSecretName: tifera-auth
+  sessionTTLSeconds: 43200
+  maxSessionsPerUser: 32
+  maxKubectlPerUser: 4
+  actionLogRetentionDays: 90
   idleTimeoutSeconds: 1800
   reconnectGraceSeconds: 10
   maxUploadBytes: 2147483648

@@ -68,6 +68,7 @@ function buildPlayer(rec, text, host) {
     try {
       const [t, kind, data] = JSON.parse(lines[i]);
       if (kind === 'o') events.push([t, data]);
+      else if (kind === 'r') events.push([t, null, data]);   // resize "COLSxROWS"
     } catch { /* skip malformed */ }
   }
   const duration = events.length ? events[events.length - 1][0] : 0;
@@ -115,11 +116,18 @@ function buildPlayer(rec, text, host) {
   function castTime() { return baseCast + ((performance.now() - baseWall) / 1000) * speed; }
   function fmt(s) { const m = Math.floor(s / 60); return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; }
 
+  function apply(ev) {
+    if (ev[1] !== null) { term.write(ev[1]); return; }
+    const [cols, rows] = String(ev[2]).split('x').map((n) => parseInt(n, 10));
+    if (cols > 0 && rows > 0) term.resize(cols, rows);
+  }
+
   // Render all events up to time `t` from scratch (used for seeking).
   function renderUpTo(t) {
     term.reset();
+    term.resize(header.width || 80, header.height || 24);
     let i = 0;
-    while (i < events.length && events[i][0] <= t) { term.write(events[i][1]); i++; }
+    while (i < events.length && events[i][0] <= t) { apply(events[i]); i++; }
     idx = i;
   }
 
@@ -139,7 +147,7 @@ function buildPlayer(rec, text, host) {
   function loop() {
     if (!playing) return;
     const t = castTime();
-    while (idx < events.length && events[idx][0] <= t) { term.write(events[idx][1]); idx++; }
+    while (idx < events.length && events[idx][0] <= t) { apply(events[idx]); idx++; }
     updateUi(Math.min(t, duration));
     if (t >= duration) { pause(); updateUi(duration); return; }
     raf = requestAnimationFrame(loop);

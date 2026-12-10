@@ -6,9 +6,10 @@
 #     → http://localhost:8080
 #
 # Auth: TifEra requires login (first-run admin -> stored in the tifera-auth
-# Secret; roles Admin/Operator/Viewer enforced server-side). It terminates no
-# TLS, so keep the Service ClusterIP + port-forward or front it with a TLS
-# proxy, and consider the sample NetworkPolicy at the bottom of this file.
+# Secret; roles Admin/Operator/Viewer enforced server-side; anonymous viewing
+# and an operator-level kubectl console are opt-in, see the env below). It
+# terminates no TLS, so keep the Service ClusterIP + port-forward or front it
+# with a TLS proxy, and consider the sample NetworkPolicy at the bottom.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -30,9 +31,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "services", "endpoints", "events", "nodes", "namespaces"]
     verbs: ["get", "list", "watch"]
-  # Command-palette search & describe (names only; Secret values are masked).
-  # "update" also powers YAML apply/edit from the console; drop it to make the
-  # describe view read-only.
+  # Command-palette search & describe. TifEra shows Secret names only and
+  # masks values, but RBAC cannot grant "names only": this is read access to
+  # every Secret in the cluster. To drop it, remove "secrets" here and set
+  # TIFERA_LIST_SECRETS=0 (the palette then lists no Secrets).
+  # "update" below powers YAML apply/edit from the console; drop it to make
+  # the describe view read-only.
   - apiGroups: [""]
     resources: ["configmaps", "secrets"]
     verbs: ["get", "list"]
@@ -45,10 +49,12 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets"]
     verbs: ["update"]
-  # WebSocket clients open exec/portforward with GET (verb "get");
-  # SPDY clients like kubectl use POST (verb "create"). Both are needed.
+  # WebSocket clients open exec with GET (verb "get"); SPDY clients like
+  # kubectl use POST (verb "create"). Both are needed. No pods/attach or
+  # pods/portforward: nothing uses them, and port-forward to any pod is a
+  # lateral-movement primitive.
   - apiGroups: [""]
-    resources: ["pods/exec", "pods/attach", "pods/portforward"]
+    resources: ["pods/exec"]
     verbs: ["get", "create"]
   # Ephemeral debug containers are added with PATCH.
   - apiGroups: [""]
@@ -99,8 +105,8 @@ rules:
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["tifera-auth"]
-    verbs: ["get", "update", "patch"]
+    resourceNames: ["tifera-auth"]   # = TIFERA_AUTH_SECRET
+    verbs: ["get", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -181,6 +187,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            # Opt-ins (all off by default) - see README "Configuration":
+            # - name: TIFERA_ANONYMOUS_VIEWER   # "Continue as Viewer" without an account
+            #   value: "1"
+            # - name: TIFERA_KUBECTL_MIN_ROLE   # kubectl console runs as this
+            #   value: operator                 # ServiceAccount; default admin
+            # - name: TIFERA_RECORD_SESSIONS
+            #   value: "1"
           livenessProbe:
             httpGet:
               path: /healthz
@@ -229,8 +242,9 @@ spec:
           emptyDir: {}
 ---
 # The sole exposure mechanism: a plain-HTTP Service. ClusterIP by
-# default; switching to NodePort/LoadBalancer is an explicit opt-in and widens
-# who holds full operator power - see the trust model note at the top.
+# default; switching to NodePort/LoadBalancer is an explicit opt-in that
+# exposes the login page (and, without TLS, passwords and session cookies)
+# beyond the cluster network - see the auth note at the top.
 apiVersion: v1
 kind: Service
 metadata:

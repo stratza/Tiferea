@@ -40,3 +40,6 @@ k3s.yaml
 *.kubeconfig
 .env
 .env.*
+
+# Claude Code (personal, machine-local)
+.claude/settings.local.json
