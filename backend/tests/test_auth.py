@@ -243,3 +243,38 @@ def test_token_payload_shape():
     payload = store.make_token("alice", "admin").partition(".")[0]
     data = json.loads(auth._b64d(payload))
     assert data["u"] == "alice" and data["r"] == "admin" and data["v"] == 3
+
+
+# -- namespace scopes -------------------------------------------------------------
+
+def test_effective_role_with_grants_and_restriction():
+    gina = {"role": "viewer", "grants": {"payments": "operator", "team-*": "operator"}}
+    assert auth.effective_role(gina, "payments") == "operator"
+    assert auth.effective_role(gina, "team-a") == "operator"
+    assert auth.effective_role(gina, "web") == "viewer"
+    assert auth.max_role(gina) == "operator"
+    assert not auth.cluster_wide(gina, "operator") and auth.cluster_wide(gina, "viewer")
+
+    rita = {"role": "viewer", "grants": {"team-*": "viewer"}, "restrict": True}
+    assert auth.effective_role(rita, "team-x") == "viewer"
+    assert auth.effective_role(rita, "web") is None
+    assert not auth.cluster_wide(rita, "viewer")
+
+    # Grants only raise: an operator stays an operator where a grant says viewer.
+    assert auth.effective_role({"role": "operator", "grants": {"web": "viewer"}}, "web") \
+        == "operator"
+    assert auth.effective_role({"role": "admin"}, "anything") == "admin"
+    assert auth.effective_role(None, "web") is None
+
+
+def test_normalize_scopes_rejects_bad_input():
+    assert auth.normalize_scopes("viewer", {"team-*": "operator"}, False) == \
+        ({"team-*": "operator"}, False)
+    for grants, restrict, role in (({"Team": "viewer"}, False, "viewer"),
+                                   ({"ok": "admin"}, False, "viewer"),
+                                   ({}, True, "viewer"),
+                                   ({"ok": "viewer"}, True, "admin"),
+                                   ("payments", False, "viewer")):
+        with pytest.raises(ValueError):
+            auth.normalize_scopes(role, grants, restrict)
+

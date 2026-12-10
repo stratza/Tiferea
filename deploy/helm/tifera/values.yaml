@@ -49,6 +49,61 @@ rbac:
   # YAML apply/edit from the console needs `update` on workloads/configmaps/
   # services. Disable to keep the describe view read-only.
   allowApply: true
+  # Rollout restart/scale/pause/undo (patch Deployments, StatefulSets,
+  # DaemonSets), CronJob suspend (patch) and run-now (create Jobs).
+  allowWorkloadActions: true
+  # Node cordon/uncordon (patch nodes) and drain (create pods/eviction).
+  # Admin-only in the console.
+  allowNodeActions: true
+  # Extra read rules for the resource browser, typically your CRDs:
+  #   - apiGroups: ["cert-manager.io"]
+  #     resources: ["certificates", "issuers"]
+  #     verbs: ["get", "list"]
+  extraReadResources: []
+
+# Node shell: an admin-only root shell on a node (privileged pod with the
+# host's namespaces, created in this release's namespace - which must then
+# admit privileged pods). Off by default.
+nodeShell:
+  enabled: false
+  image: busybox:1.36
+
+# Single sign-on with OpenID Connect (Keycloak, Dex, Okta, Entra ID, Google...).
+# Register TifEra as a confidential client with redirect URL
+#   https://<your TifEra host>/api/auth/oidc/callback
+sso:
+  enabled: false
+  issuer: ""            # e.g. https://keycloak.example.com/realms/ops
+  clientId: ""
+  clientSecret: ""      # stored in a chart-managed Secret; or use existingSecret
+  existingSecret: ""    # Secret with key `client-secret`
+  redirectUrl: ""       # recommended behind a proxy/Ingress
+  scopes: "openid profile email"
+  usernameClaim: preferred_username
+  groupsClaim: groups
+  # group=role pairs: role is admin|operator|viewer, or operator@<ns-pattern> /
+  # viewer@<ns-pattern> for a namespace grant. Users with only grants see only
+  # those namespaces. Example: "platform=admin,sre=operator,payments=operator@payments"
+  roles: ""
+  defaultRole: ""       # role for signed-in users whose groups match nothing ("" = refuse)
+  label: "Single sign-on"
+  caFile: ""            # custom CA bundle path for a private IdP (mount it yourself)
+
+# Audit forwarding. Every action-log entry is also written to stdout as JSON
+# (logger tifera.audit) and, optionally, POSTed to a webhook.
+audit:
+  stdout: true
+  webhookUrl: ""        # stored in a chart-managed Secret; or use existingSecret
+  existingSecret: ""    # Secret with key `webhook-url`
+  webhookFormat: json   # json ({text, event}) or slack ({text} only)
+  webhookActions: ""    # comma list, prefixes with *: e.g. "workload_*,node_*,pod_delete"
+
+# Shown in the top bar and browser tab, and prefixed to audit webhook messages.
+clusterName: ""
+# Other TifEra consoles for the top-bar switcher, e.g.
+#   - name: prod-eu
+#     url: https://tifera.prod-eu.example.com
+otherConsoles: []
 
 networkPolicy:
   # Restrict who can reach the console. When enabled with an empty `ingress`

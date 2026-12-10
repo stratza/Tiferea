@@ -22,6 +22,7 @@ import time
 from collections.abc import Iterator
 
 from . import config as cfg
+from .audit import forwarder
 
 log = logging.getLogger("tifera.actionlog")
 
@@ -94,10 +95,11 @@ class ActionLog:
     def record(self, action: str, *, client_id: str = "", client_name: str = "",
                client_ip: str = "", namespace: str = "", pod: str = "",
                container: str = "", detail: str = "") -> None:
-        if self._conn is None:
-            return
         row = (time.time(), action, client_id, client_name, client_ip,
                namespace, pod, container, detail)
+        forwarder.emit(dict(zip(_KEYS, row, strict=True)))
+        if self._conn is None:
+            return
         try:
             self._queue.put_nowait(row)
         except queue.Full:

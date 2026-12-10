@@ -109,6 +109,25 @@ REQUIRED_ACCESS: list[tuple[str, str, str, str]] = [
       for r in (("configmaps", "secrets") if cfg.LIST_SECRETS else ("configmaps",))],
     *[(v, "apps", r, "") for v in ("get", "list")
       for r in ("deployments", "statefulsets", "daemonsets", "replicasets")],
+    # Workload history, CronJobs and the read-only resource browser.
+    *[(v, "apps", "controllerrevisions", "") for v in ("get", "list")],
+    *[(v, g, r, "") for v in ("get", "list") for g, rs in (
+        ("", ("persistentvolumeclaims", "persistentvolumes", "serviceaccounts",
+              "resourcequotas", "limitranges", "replicationcontrollers")),
+        ("batch", ("jobs", "cronjobs")),
+        ("networking.k8s.io", ("ingresses", "ingressclasses", "networkpolicies")),
+        ("policy", ("poddisruptionbudgets",)),
+        ("autoscaling", ("horizontalpodautoscalers",)),
+        ("storage.k8s.io", ("storageclasses",)),
+        ("apiextensions.k8s.io", ("customresourcedefinitions",)),
+    ) for r in rs],
+    # Workload actions: restart/scale/pause/undo, CronJob suspend and run-now.
+    *[("patch", "apps", r, "") for r in ("deployments", "statefulsets", "daemonsets")],
+    ("patch", "batch", "cronjobs", ""),
+    ("create", "batch", "jobs", ""),
+    # Node cordon/drain (admin-only in the console).
+    ("patch", "", "nodes", ""),
+    ("create", "", "pods", "eviction"),
     # YAML apply / edit from the console (update verb).
     ("update", "", "configmaps", ""),
     ("update", "", "services", ""),

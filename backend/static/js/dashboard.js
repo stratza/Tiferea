@@ -4,7 +4,7 @@
 // reads the action log (operators only; the server refuses it to viewers).
 
 import { $, api, el, fmtBytes, fmtCpu } from './util.js';
-import { canKubectl, canOperate, isMine, on, state } from './state.js';
+import { canKubectl, canOperate, canOperateIn, isMine, on, state } from './state.js';
 import { avatarTone, icon, initials } from './icons.js';
 import { healthTone, isIssue } from './pods.js';
 import { isHomeVisible, onViewChange } from './tabs.js';
@@ -247,11 +247,15 @@ function attentionRow(p) {
   const sick = p.containers.find((c) => !c.ready) || p.containers[0];
   const live = p.containers.find((c) => c.state === 'running');
 
-  const actions = canOperate() ? [
+  // "Why?" opens the pod page, which leads with the rule-based diagnosis.
+  const why = el('button', { class: 'soft', title: 'Diagnose: why is this pod unhealthy?', onclick: () => openPod(p) },
+    icon('target', 13), 'Why?');
+  const actions = canOperateIn(p.namespace) ? [
+    why,
     sick ? el('button', { onclick: () => openLogs(p.namespace, p.name, [sick.name]) }, 'Logs') : null,
     live ? el('button', { onclick: () => openTerminal(p.namespace, p.name, live.name) }, 'Shell') : null,
     el('button', { class: 'danger', onclick: () => restartPod(p) }, 'Restart'),
-  ] : [el('button', { onclick: () => openPod(p) }, 'Details')];
+  ] : [why];
 
   return el('div', { class: 'att-row' },
     el('span', { class: `att-ico ${tone}` }, icon(ico, 16)),
@@ -281,10 +285,11 @@ function sessionRow(s) {
   const bits = [who, s.shared ? `shared · ${s.participants || 1} connected` : 'private'];
   if (s.startedAt) bits.push(`started ${ago(s.startedAt)}`);
   let action = null;
-  if (canOperate() && s.shared && !mine) {
+  const op = canOperateIn(s.namespace);
+  if (op && s.shared && !mine) {
     action = el('button', { class: 'soft',
       onclick: () => joinSession(s.namespace, s.pod, s.container, s.sessionId, s.owner) }, 'Join');
-  } else if (canOperate() && mine) {
+  } else if (op && mine) {
     action = el('button', { onclick: () => openTerminal(s.namespace, s.pod, s.container) }, 'Open');
   }
   return el('div', { class: 'sess-row' },

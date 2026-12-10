@@ -19,6 +19,7 @@
   <div id="app" class="hidden">
     <header id="topbar">
       <div id="brand"><span id="brand-mark"></span><span class="brand-name">TifEra</span></div>
+      <div id="cluster" class="hidden"></div>
       <span id="conn-pill" class="pill" tabindex="0">
         <span class="conn-dot"></span><span id="conn-text">Connecting…</span><span id="conn-version" class="pill-faint"></span>
       </span>
@@ -37,12 +38,17 @@
       <nav id="rail" aria-label="Primary">
         <button class="ib rail-btn" data-view="home" data-icon="home" data-tip="Home" aria-label="Home"><span class="rail-badge hidden" id="home-badge"></span></button>
         <button class="ib rail-btn" id="inv-btn" data-icon="layers" data-tip="Inventory" aria-label="Show or hide the inventory"></button>
+        <button class="ib rail-btn" data-open="pods" data-icon="table" data-tip="Pods" aria-label="Pods table"></button>
+        <button class="ib rail-btn" data-open="workloads" data-icon="stack" data-tip="Workloads" aria-label="Workloads"></button>
+        <button class="ib rail-btn" data-open="nodes" data-icon="server" data-tip="Nodes" aria-label="Nodes"></button>
+        <button class="ib rail-btn" data-open="browser" data-icon="grid" data-tip="Resources" aria-label="Resource browser"></button>
         <span class="rail-sep"></span>
         <button class="ib rail-btn" data-open="kubectl" data-icon="code" data-tip="kubectl" aria-label="kubectl console"></button>
         <button class="ib rail-btn" data-open="metrics" data-icon="pulse" data-tip="Metrics" aria-label="Metrics"></button>
         <button class="ib rail-btn" data-open="topology" data-icon="topology" data-tip="Topology" aria-label="Topology"></button>
         <button class="ib rail-btn" data-open="events" data-icon="bell" data-tip="Events" aria-label="Cluster events"></button>
         <button class="ib rail-btn" data-open="actions" data-icon="list" data-tip="Action log" aria-label="Action log"></button>
+        <button class="ib rail-btn" data-open="runbooks" data-icon="book" data-tip="Runbooks" aria-label="Runbooks"></button>
         <button class="ib rail-btn" data-open="snippets" data-icon="scissors" data-tip="Snippets" aria-label="Snippets"></button>
         <button class="ib rail-btn" data-open="recordings" data-icon="record" data-tip="Recordings" aria-label="Recordings"></button>
         <button class="ib rail-btn" id="bcast-toggle" data-icon="broadcast" data-tip="Broadcast input" aria-label="Broadcast input to several terminals"></button>

@@ -7,7 +7,7 @@
 <br/>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/stratza/tiferea/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI&labelColor=1a1a1a)](https://github.com/stratza/tiferea/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.3.5-6e6e6e?style=for-the-badge&labelColor=1a1a1a)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-6e6e6e?style=for-the-badge&labelColor=1a1a1a)](CHANGELOG.md)
 [![Kubernetes](https://img.shields.io/badge/kubernetes-%E2%89%A5%201.27-4a4a4a?style=for-the-badge&logo=kubernetes&logoColor=white&labelColor=1a1a1a)](deploy/)
 [![License](https://img.shields.io/badge/license-MIT-9e9e9e?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
 
@@ -26,7 +26,7 @@
 Two invariants define it:
 
 - 🔒 **In-cluster only** - all cluster credentials come from the pod environment; run the image anywhere else and it exits in 5s (no bypass, CI-enforced).
-- 👤 **Login + roles** - first run bootstraps an admin; users are **Admin / Operator / Viewer**, enforced server-side. A Viewer sees only non-sensitive data (no shells, files, kubectl, logs, Secrets or writes; ConfigMap data and env values redacted).
+- 👤 **Login + roles** - first run bootstraps an admin (or sign in with your IdP over OIDC); users are **Admin / Operator / Viewer**, cluster-wide or per namespace, enforced server-side. A Viewer sees only non-sensitive data (no shells, files, kubectl, logs, Secrets or writes; ConfigMap data and env values redacted).
 
 > [!IMPORTANT]
 > TifEra terminates no TLS - keep the Service ClusterIP (`kubectl port-forward`) or front it with a TLS proxy. See [SECURITY.md](SECURITY.md).
@@ -41,28 +41,44 @@ Two invariants define it:
 
 | | | |
 |:---:|:---|:---|
-| 🏠 | **Home** | At-a-glance health: pods by status, CPU/memory vs allocatable, pods that need attention with one-click logs/shell/restart, live sessions, namespaces, recent activity |
+| 🏠 | **Home** | At-a-glance health: pods by status, CPU/memory vs allocatable, pods that need attention with one-click *Why?*/logs/shell/restart, live sessions, namespaces, recent activity |
+| 🩺 | **Diagnosis** | Every pod page opens with a plain-language verdict: OOMKilled, crash loops with exit-code meaning, image pull errors, missing ConfigMaps/Secrets, unschedulable (and why), failing probes, mount errors, evictions, lost nodes - each with a hint and a matching runbook |
+| 🚀 | **Workloads** | Deployments, StatefulSets, DaemonSets and CronJobs: rollout restart, scale, pause/resume, roll back to any revision, run a CronJob now, suspend; live pods, revision history, merged logs of every pod |
+| 🖥 | **Nodes** | Capacity and usage, conditions, taints, pods per node; cordon, uncordon and PDB-aware drain; optional root **node shell** (admin, off by default) |
+| 🗂 | **Resource browser** | Every API kind the cluster serves, CRDs included, discovered live; read-only YAML with Secrets excluded |
+| 📋 | **Pods table** | Sortable, filterable table of every pod: status, restarts, CPU/memory, node, age |
+| 📖 | **Runbooks** | Step-by-step troubleshooting guides with `{{parameters}}` beside the terminal; paste or run each step; starters included, editable by operators |
 | ⌨ | **Shell** | One-click PTY (xterm.js) into any container; tabs + split panes, reconnect-with-replay, debug container for distroless |
 | 📂 | **Files** | Browse, drag-drop upload, download (dirs as tar.gz), edit/rename/chmod - all over exec, no agent |
 | 📜 | **Logs** | Live follow with filter & highlighting, previous-instance, merged multi-container |
 | 📊 | **Metrics** | CPU/mem sparklines vs requests/limits, node usage (via metrics-server; degrades without) |
 | 🕸 | **Topology** | Namespace overview cards → workload-aggregated Services→Workloads graph → click-to-focus with pods; search, problems-only filter, readable at any cluster size |
 | 👥 | **Multi-operator** | Presence badges, **shared sessions** (join a colleague's live shell), edit-conflict warnings |
-| 🔍 | **Command palette** | `Ctrl+K` to find pods/containers/resources or jump to any view |
+| 🔍 | **Command palette** | `Ctrl+K` to find pods/containers/resources/workloads or jump to any view |
 | ⎈ | **kubectl console** | Rancher-style in-cluster kubectl shell (bounded by TifEra's RBAC; admin-only by default) |
-| 🔐 | **Auth** | First-run admin in a k8s Secret, scrypt passwords, HMAC sessions, roles enforced server-side |
-| 🧾 | **Accountability** | Action log (JSONL export) + optional session recording with in-browser playback |
+| 🔐 | **Auth** | First-run admin in a k8s Secret, scrypt passwords, HMAC sessions; **OIDC single sign-on** with group → role mapping; **namespace-scoped roles** (e.g. operator in `payments`, viewer elsewhere) |
+| 🧾 | **Accountability** | Action log (JSONL export), every entry also as JSON on stdout and optionally to a webhook (Slack-compatible); optional session recording with in-browser playback |
+| 🧭 | **GitOps aware** | Objects managed by Argo CD, Flux or Helm carry a banner, and editing them asks first - the next sync would revert the change |
+| 🌐 | **Multi-cluster** | Name each console (`TIFERA_CLUSTER_NAME`) and link the others in a top-bar switcher - one TifEra per cluster, no kubeconfig |
 | 🛠 | **Tools** | Pod restart, bulk actions, YAML edit & apply (Secrets masked), events, snippets, broadcast input |
 | ⚙️ | **Settings** | Dark and light themes, font size, workspace persistence, resizable and hideable inventory |
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/workspace.png" alt="Split panes: live logs of a crashing pod next to a shell in its caller" /></td>
-    <td width="50%"><img src="docs/screenshots/pod-light.png" alt="Pod page in the light theme: containers with usage vs requests and limits, events" /></td>
+    <td width="50%"><img src="docs/screenshots/pod-light.png" alt="Pod page in the light theme: a diagnosis that explains the crash loop and the failing probe, with runbook buttons" /></td>
+    <td width="50%"><img src="docs/screenshots/workload.png" alt="Deployment page: Argo CD banner, replica counts, live pods, revision history with roll back, events" /></td>
   </tr>
   <tr>
+    <td align="center"><sub>Pod diagnosis, light theme</sub></td>
+    <td align="center"><sub>A Deployment: rollout actions, history, GitOps banner</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/runbooks.png" alt="A shell with the runbook drawer open: parameters filled in, each step with Paste and Run" /></td>
+    <td width="50%"><img src="docs/screenshots/workspace.png" alt="Split panes: live logs of a crashing pod next to a shell in its caller" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A runbook beside the shell</sub></td>
     <td align="center"><sub>Logs and a shell side by side</sub></td>
-    <td align="center"><sub>Pod page, light theme</sub></td>
   </tr>
 </table>
 
@@ -73,16 +89,16 @@ Two invariants define it:
 **From a published release** (multi-arch image on GHCR):
 
 ```sh
-kubectl apply -f https://github.com/stratza/tiferea/releases/latest/download/tifera-0.3.5.yaml
-# …or Helm:  helm install tifera oci://ghcr.io/stratza/charts/tifera --version 0.3.5 -n tifera --create-namespace
+kubectl apply -f https://github.com/stratza/tiferea/releases/latest/download/tifera-0.4.0.yaml
+# …or Helm:  helm install tifera oci://ghcr.io/stratza/charts/tifera --version 0.4.0 -n tifera --create-namespace
 kubectl -n tifera port-forward svc/tifera 8080:80   # → http://localhost:8080
 ```
 
 **From source** (build into a local cluster):
 
 ```sh
-docker build -t tifera:0.3.5 backend
-kind load docker-image tifera:0.3.5   # or: k3d image import tifera:0.3.5
+docker build -t tifera:0.4.0 backend
+kind load docker-image tifera:0.4.0   # or: k3d image import tifera:0.4.0
 kubectl apply -f deploy/tifera.yaml
 kubectl -n tifera port-forward svc/tifera 8080:80
 ```
@@ -116,8 +132,51 @@ On first visit you create the admin account (do it right away - until then, whoe
 | `TIFERA_ACTIONLOG_RETENTION_DAYS` | `90` | action-log entries older than this are pruned |
 | `TIFERA_CAST_RETENTION_DAYS` | `14` | session recordings older than this are pruned |
 | `TIFERA_THREADPOOL` | `100` | worker threads for blocking k8s/exec calls |
+| `TIFERA_CLUSTER_NAME` | - | name shown in the top bar and tab title, prefixed to audit webhook messages |
+| `TIFERA_OTHER_CONSOLES` | - | other TifEra consoles for the switcher: `prod-us=https://…,staging=https://…` (http/https only) |
+| `TIFERA_NODE_SHELL` | off | `1` = admins may open a root shell on a node (privileged pod; see Security) |
+| `TIFERA_NODE_SHELL_IMAGE` | `busybox:1.36` | image of the node shell pod (needs `nsenter`, which busybox has) |
+| `TIFERA_AUDIT_STDOUT` | on | write every action-log entry to stdout as one JSON line (logger `tifera.audit`) |
+| `TIFERA_AUDIT_WEBHOOK_URL` | - | also POST each entry here (retried, bounded queue; counters on `/metrics`) |
+| `TIFERA_AUDIT_WEBHOOK_FORMAT` | `json` | `json` = `{text, event}`, `slack` = `{text}` (Slack/Mattermost/Teams-compatible incoming webhooks) |
+| `TIFERA_AUDIT_WEBHOOK_ACTIONS` | all | comma list of actions for the webhook; `*` suffix = prefix, e.g. `workload_*,node_*,pod_delete` |
+| `TIFERA_OIDC_ISSUER` | - | OIDC issuer URL; SSO is on when this and the client ID are set |
+| `TIFERA_OIDC_CLIENT_ID` / `_CLIENT_SECRET` | - | confidential client registered at the IdP |
+| `TIFERA_OIDC_REDIRECT_URL` | from Host | `https://<host>/api/auth/oidc/callback`; set it behind a proxy |
+| `TIFERA_OIDC_ROLES` | - | group → role: `platform=admin,sre=operator,payments=operator@payments` |
+| `TIFERA_OIDC_DEFAULT_ROLE` | - (refuse) | role for users whose groups match nothing |
+| `TIFERA_OIDC_SCOPES` | `openid profile email` | requested scopes (add `groups` if your IdP needs it) |
+| `TIFERA_OIDC_USERNAME_CLAIM` / `_GROUPS_CLAIM` | `preferred_username` / `groups` | claims used for the username and groups |
+| `TIFERA_OIDC_LABEL` | `Single sign-on` | button text on the sign-in page |
+| `TIFERA_OIDC_CA_FILE` | - | CA bundle for a private IdP |
+| `TIFERA_OIDC_ALLOW_HTTP` | off | allow a plain-HTTP issuer (test clusters only) |
 
-Helm exposes these via `values.yaml` (`config.*`, `persistence.*`, `rbac.*`, `networkPolicy.*`).
+Helm exposes these via `values.yaml` (`config.*`, `persistence.*`, `rbac.*`, `networkPolicy.*`, `sso.*`, `audit.*`, `nodeShell.*`, `clusterName`, `otherConsoles`). The OIDC client secret and the webhook URL go into a chart-managed Secret, or name your own with `sso.existingSecret` / `audit.existingSecret`.
+</details>
+
+<details>
+<summary><b>🔑 Single sign-on (OIDC)</b></summary>
+
+Works with any OpenID Connect provider (Keycloak, Dex, Okta, Entra ID, Google, Authentik…). Register TifEra as a **confidential client** with the redirect URL `https://<your TifEra host>/api/auth/oidc/callback`, then:
+
+```sh
+helm upgrade --install tifera oci://ghcr.io/stratza/charts/tifera -n tifera \
+  --set sso.enabled=true \
+  --set sso.issuer=https://keycloak.example.com/realms/ops \
+  --set sso.clientId=tifera --set sso.clientSecret=… \
+  --set sso.redirectUrl=https://tifera.example.com/api/auth/oidc/callback \
+  --set-string sso.roles='platform=admin,sre=operator,payments-team=operator@payments'
+```
+
+The sign-in page then shows **Sign in with …** above the local form. Roles come from the groups claim at every sign-in, so the IdP is the source of truth: change a group there and the next sign-in follows it. A group mapped to `operator@<pattern>` or `viewer@<pattern>` grants a role in matching namespaces only; a user whose groups map to grants alone sees nothing outside them. Local accounts keep working (keep one admin as break-glass), and an SSO login never takes over a local account of the same name. The flow is authorization code with PKCE; the ID token is checked for issuer, audience, expiry and nonce.
+</details>
+
+<details>
+<summary><b>🧭 Namespace-scoped access</b></summary>
+
+Every user has a cluster-wide role, and admins can add **grants** in *Manage users*: `payments → operator`, `team-* → operator` (`*` and `?` are wildcards). A grant raises the role in matching namespaces only. Tick **Only these namespaces** and the user sees nothing else: other namespaces' pods, events, metrics, sessions and action-log entries are filtered out server-side, and cluster-wide views (nodes, kubectl, cluster-scoped kinds) are closed. Admin is always cluster-wide. SSO users get the same model from `TIFERA_OIDC_ROLES`.
+
+<p align="center"><img src="docs/screenshots/users.png" alt="Manage users: per-user namespace grants (payments and team-* as Operator), an OIDC badge, and a restricted user with one pattern" width="80%" /></p>
 </details>
 
 <details>
@@ -125,10 +184,10 @@ Helm exposes these via `values.yaml` (`config.*`, `persistence.*`, `rbac.*`, `ne
 
 At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in); only the build and image distribution need internet.
 
-1. **Build** on a connected machine: `docker build -t tifera:0.3.5 backend` (kubectl is pinned and checksum-verified; for another version pass `KUBECTL_VERSION` plus `KUBECTL_SHA256_AMD64`/`KUBECTL_SHA256_ARM64`; `docker buildx --platform ...` for other arches).
+1. **Build** on a connected machine: `docker build -t tifera:0.4.0 backend` (kubectl is pinned and checksum-verified; for another version pass `KUBECTL_VERSION` plus `KUBECTL_SHA256_AMD64`/`KUBECTL_SHA256_ARM64`; `docker buildx --platform ...` for other arches).
 2. **Move it in** - push to an internal registry, or `docker save … | ` copy `| sudo k3s ctr images import …` (or `kind load image-archive`).
-3. **Mirror the one runtime image** - the debug container (default `busybox:1.36`); mirror it and set `TIFERA_DEBUG_IMAGE` / Helm `config.debugImage`, or skip it.
-4. **Deploy** with the image rewritten: `sed 's#image: tifera:0.3.5#image: registry.internal/tifera:0.3.5#' deploy/tifera.yaml | kubectl apply -f -`, or Helm `--set image.repository=…,image.tag=0.3.5`.
+3. **Mirror the runtime image** - the debug container and the optional node shell (both default `busybox:1.36`); mirror it and set `TIFERA_DEBUG_IMAGE` / Helm `config.debugImage` (and `nodeShell.image`), or skip them.
+4. **Deploy** with the image rewritten: `sed 's#image: tifera:0.4.0#image: registry.internal/tifera:0.4.0#' deploy/tifera.yaml | kubectl apply -f -`, or Helm `--set image.repository=…,image.tag=0.4.0`.
 </details>
 
 <details>
@@ -136,10 +195,12 @@ At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in); only
 
 ```
 backend/tifera/   Python 3.12 backend (FastAPI + official kubernetes client)
-                  auth · terminal · kubeshell · fsops · inventory · metrics ·
-                  topology · resources · recordings · logs · presence ·
-                  broadcast · wsbridge · uploads · actionlog · snippets ·
-                  debug · incluster · app
+                  auth · oidc · terminal · kubeshell · fsops · inventory ·
+                  metrics · topology · resources · browse · workloads ·
+                  nodes · nodeshell · diagnose · gitops · runbooks ·
+                  recordings · logs · presence · broadcast · wsbridge ·
+                  uploads · actionlog · audit · snippets · debug ·
+                  incluster · app
 backend/static/   frontend: dependency-free ES modules + vendored xterm.js and Geist fonts
 backend/tests/    unit tests incl. the outside-cluster refusal test
 deploy/           single-file manifest + Helm chart
@@ -160,7 +221,7 @@ There's deliberately no way to run against a remote cluster from a workstation -
 
 ## 🛡️ Security
 
-Login required with server-enforced Admin/Operator/Viewer roles; TifEra never exceeds its own least-privilege ClusterRole; hardened pod (non-root, read-only rootfs, all caps dropped). Full model, reporting and hardening in [SECURITY.md](SECURITY.md).
+Login (local or OIDC) required with server-enforced Admin/Operator/Viewer roles, cluster-wide or per namespace; TifEra never exceeds its own least-privilege ClusterRole; hardened pod (non-root, read-only rootfs, all caps dropped); the privileged node shell is off unless you enable it. Full model, reporting and hardening in [SECURITY.md](SECURITY.md).
 
 ## 🤝 Contributing
 

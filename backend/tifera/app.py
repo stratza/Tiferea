@@ -12,6 +12,7 @@ asyncio.to_thread (or a sync route, which runs in the worker pool).
 
 import asyncio
 import heapq
+import hmac
 import json
 import logging
 import mimetypes
@@ -25,14 +26,32 @@ from urllib.parse import quote, urlparse
 import anyio
 import yaml
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from kubernetes import client as k8s
 from kubernetes.client import ApiClient
 
-from . import __version__, auth, debug, fsops, incluster, kubeshell, recordings, resources, topology
+from . import (
+    __version__,
+    auth,
+    browse,
+    debug,
+    diagnose,
+    fsops,
+    gitops,
+    incluster,
+    kubeshell,
+    nodes,
+    nodeshell,
+    oidc,
+    recordings,
+    resources,
+    topology,
+    workloads,
+)
 from . import config as cfg
 from .actionlog import actionlog, clamp_limit
+from .audit import forwarder as audit_forwarder
 from .auth import ROLE_LEVEL
 from .broadcast import RESYNC, broadcaster
 from .incluster import rbac_self_check
@@ -41,6 +60,7 @@ from .logs import LogStream
 from .metrics import metrics_poller
 from .presence import editors, presence, target_key
 from .resources import resource_index
+from .runbooks import runbook_store
 from .snippets import snippet_store
 from .terminal import SessionLimit, ShellNotFound, sessions
 from .uploads import UploadTooLarge, uploads
@@ -105,25 +125,31 @@ async def lifespan(app: FastAPI):
                                                  thread_name_prefix="worker"))
     anyio.to_thread.current_default_thread_limiter().total_tokens = cfg.THREADPOOL_SIZE
     broadcaster.bind_loop(loop)
+    oidc.check()                   # a bad TIFERA_OIDC_ROLES fails startup, not sign-in
     app.state.rbac_missing = None  # None = check still running
     app.state.event_clients = {}   # clientId -> open events-WS count
     _start_auth_loader()
+    audit_forwarder.start()
     actionlog.open()
     snippet_store.open()
+    runbook_store.open()
     inventory.start()
     sessions.start()
     kubeshell.shells.start()
     metrics_poller.start()
+    nodeshell.reaper.start()
     threading.Thread(target=_run_rbac_check, args=(app,),
                      name="rbac-check", daemon=True).start()
     yield
     inventory.stop()
     metrics_poller.stop()
+    nodeshell.reaper.stop()
     sessions.stop()
     sessions.close_all("backend shutting down")
     kubeshell.shells.stop()
     kubeshell.shells.close_all("backend shutting down")
     snippet_store.close()
+    runbook_store.close()
     actionlog.close()
 
 
@@ -165,18 +191,24 @@ async def security_headers(request, call_next):
 # Public API paths (no session required). Everything else under /api/ needs at
 # least a viewer session; role is enforced by path/method below.
 _PUBLIC_API = {"/api/auth/state", "/api/auth/setup", "/api/auth/login",
-               "/api/auth/viewer", "/api/auth/logout"}
+               "/api/auth/viewer", "/api/auth/logout",
+               "/api/auth/oidc/login", "/api/auth/oidc/callback"}
 # GET paths a viewer may reach (Secret data is additionally filtered per-role
 # inside the resources/describe/topology handlers).
 _VIEWER_GET = {"/api/pods", "/api/metrics", "/api/metrics/history",
                "/api/topology", "/api/events", "/api/config", "/api/resources"}
+# Read-only views whose handlers check the namespace themselves (_need).
+_VIEWER_GET_PREFIXES = ("/api/describe/", "/api/diagnose/", "/api/workloads", "/api/nodes",
+                        "/api/browse/")
 _VIEWER_POST = {"/api/auth/signout-all"}
 
 
 def _min_role(method: str, path: str) -> str:
     if path.startswith("/api/auth/users"):
         return "admin"
-    if method == "GET" and (path in _VIEWER_GET or path.startswith("/api/describe/")):
+    if method != "GET" and path.startswith("/api/nodes/"):
+        return "admin"      # cordon, drain, node shell: cluster-wide blast radius
+    if method == "GET" and (path in _VIEWER_GET or path.startswith(_VIEWER_GET_PREFIXES)):
         return "viewer"
     if method == "POST" and path in _VIEWER_POST:
         return "viewer"
@@ -194,12 +226,15 @@ async def auth_gate(request: Request, call_next):
     request.state.user = user
     if user is None:
         return JSONResponse({"detail": "authentication required"}, status_code=401)
-    if ROLE_LEVEL[user["role"]] < ROLE_LEVEL[_min_role(request.method, path)]:
+    # The route-level check uses the highest role the user holds anywhere;
+    # handlers that touch a namespace then check the role *there* (_need).
+    top = auth.max_role(user)
+    if top is None or ROLE_LEVEL[top] < ROLE_LEVEL[_min_role(request.method, path)]:
         return JSONResponse({"detail": "insufficient role"}, status_code=403)
     return await call_next(request)
 
 
-def _set_session(resp: JSONResponse, username: str, role: str) -> None:
+def _set_session(resp: JSONResponse | RedirectResponse, username: str, role: str) -> None:
     try:
         token = auth.store.make_token(username, role)
     except auth.AuthUnavailable as exc:
@@ -209,15 +244,41 @@ def _set_session(resp: JSONResponse, username: str, role: str) -> None:
                     samesite="strict", path="/")
 
 
-def _ws_user(ws: WebSocket, min_role: str) -> dict | None:
+def _allowed(user: dict | None, min_role: str, namespace: str | None = None,
+             cluster: bool = False) -> bool:
+    """cluster: the role must hold cluster-wide (grants don't count);
+    namespace: the role must hold there; neither: anywhere."""
+    if user is None:
+        return False
+    if cluster:
+        return auth.cluster_wide(user, min_role)
+    if namespace is not None:
+        return auth.role_at_least(user, namespace, min_role)
+    top = auth.max_role(user)
+    return top is not None and ROLE_LEVEL[top] >= ROLE_LEVEL[min_role]
+
+
+def _ws_user(ws: WebSocket, min_role: str, namespace: str | None = None,
+             cluster: bool = False) -> dict | None:
     user = auth.store.verify_token(ws.cookies.get(cfg.SESSION_COOKIE))
-    if user is None or ROLE_LEVEL[user["role"]] < ROLE_LEVEL[min_role]:
-        return None
-    return user
+    return user if _allowed(user, min_role, namespace, cluster) else None
 
 
 def _user(request: Request) -> dict:
     return getattr(request.state, "user", None) or {}
+
+
+def _need(request: Request, namespace: str, minimum: str = "operator") -> dict:
+    """Every handler that reads or acts inside a namespace calls this: the
+    route gate only proved the user holds `minimum` *somewhere*."""
+    user = _user(request)
+    if not auth.role_at_least(user, namespace, minimum):
+        raise HTTPException(403, f"no {minimum} access to namespace {namespace!r}")
+    return user
+
+
+def _sees(user: dict, namespace: str) -> bool:
+    return auth.effective_role(user, namespace) is not None
 
 
 def _is_admin(user: dict) -> bool:
@@ -260,8 +321,8 @@ def _protected_pod(namespace: str, pod: str) -> bool:
     """True if `pod` runs as TifEra's own ServiceAccount. Blocking."""
     if namespace != cfg.NAMESPACE:
         return False
-    if pod == cfg.POD_NAME:
-        return True
+    if pod == cfg.POD_NAME or nodeshell.is_node_shell(namespace, pod):
+        return True                     # node shells are root on a node
     own = incluster.own_service_account()
     try:
         obj = k8s.CoreV1Api().read_namespaced_pod(pod, namespace)
@@ -282,14 +343,19 @@ def _check_pod_access(user: dict, namespace: str, pod: str) -> None:
         raise HTTPException(403, _PROTECTED_DETAIL)
 
 
-async def _revocation_watch(ws: WebSocket, token: str | None, min_role: str) -> None:
+async def _revocation_watch(ws: WebSocket, token: str | None, allowed,
+                            holder: dict | None = None) -> None:
     """Long-lived sockets outlive the request that authorized them: re-check
-    the session periodically so revoking a user, changing their role or
-    password, or signing them out also drops their open consoles."""
+    the session periodically so revoking a user, changing their role, grants
+    or password, or signing them out also drops their open consoles.
+    `allowed(user)` is the socket's own access rule; `holder["user"]` (if
+    given) is refreshed so per-subscriber filters follow grant changes."""
     while True:
         await asyncio.sleep(_REVOCATION_CHECK_SECONDS)
         user = auth.store.verify_token(token)
-        if user is None or ROLE_LEVEL[user["role"]] < ROLE_LEVEL[min_role]:
+        if holder is not None and user is not None:
+            holder["user"] = user
+        if user is None or not allowed(user):
             try:
                 await ws.close(code=4401, reason="session revoked")
             except Exception:  # noqa: BLE001 - already closing
@@ -309,7 +375,83 @@ async def auth_state(request: Request):
         "user": user,
         "anonymousViewer": cfg.ANONYMOUS_VIEWER,
         "kubectlRole": cfg.KUBECTL_MIN_ROLE,
+        "sso": {"enabled": oidc.enabled(), "label": cfg.OIDC_LABEL},
+        "clusterName": cfg.CLUSTER_NAME,
     }
+
+
+# -- single sign-on (OIDC) ------------------------------------------------------
+# The sign-in state cookie is SameSite=Lax (it must survive the identity
+# provider's redirect back) and scoped to the callback path; the session
+# cookie set at the end stays Strict.
+
+_OIDC_COOKIE = "tifera_oidc"
+_OIDC_COOKIE_PATH = "/api/auth/oidc/"
+
+
+def _redirect_uri(request: Request) -> str:
+    if cfg.OIDC_REDIRECT_URL:
+        return cfg.OIDC_REDIRECT_URL
+    return str(request.base_url).rstrip("/") + "/api/auth/oidc/callback"
+
+
+def _sso_fail(message: str) -> RedirectResponse:
+    resp = RedirectResponse("/?sso_error=" + quote(message[:200]), status_code=303)
+    resp.delete_cookie(_OIDC_COOKIE, path=_OIDC_COOKIE_PATH)
+    return resp
+
+
+@app.get("/api/auth/oidc/login")
+async def oidc_login(request: Request):
+    if not oidc.enabled():
+        raise HTTPException(status_code=404, detail="single sign-on is not configured")
+    flow = oidc.new_flow()
+    try:
+        url = await asyncio.to_thread(oidc.authorize_url, flow, _redirect_uri(request))
+        sealed = auth.store.seal("oidc-flow", flow)
+    except (oidc.OIDCError, auth.AuthUnavailable) as exc:
+        return _sso_fail(str(exc))
+    resp = RedirectResponse(url, status_code=302)
+    resp.set_cookie(_OIDC_COOKIE, sealed, max_age=oidc.FLOW_TTL_SECONDS, httponly=True,
+                    samesite="lax", path=_OIDC_COOKIE_PATH)
+    return resp
+
+
+@app.get("/api/auth/oidc/callback")
+async def oidc_callback(request: Request, code: str = "", state: str = "",
+                        error: str = "", error_description: str = ""):
+    if not oidc.enabled():
+        raise HTTPException(status_code=404, detail="single sign-on is not configured")
+    if error:
+        return _sso_fail(f"identity provider: {error_description or error}")
+    flow = auth.store.unseal("oidc-flow", request.cookies.get(_OIDC_COOKIE))
+    if flow is None or not code or not hmac.compare_digest(state, str(flow.get("state", ""))):
+        return _sso_fail("sign-in expired or was started in another browser - try again")
+    ip = _client_ip(request)
+    try:
+        claims = await asyncio.to_thread(oidc.exchange, code, flow, _redirect_uri(request))
+        username = oidc.username_from(claims)
+        groups = oidc.groups_from(claims) or []
+        account = oidc.map_groups(groups, oidc.role_rules(), cfg.OIDC_DEFAULT_ROLE)
+        if account is None:
+            log.warning("SSO sign-in by %r from %s refused: no group maps to a role (%s)",
+                        username, ip, ", ".join(groups[:20]) or "no groups")
+            return _sso_fail(f"{username} has no TifEra role - ask an admin to map "
+                             "one of your groups")
+        await asyncio.to_thread(auth.store.upsert_sso_user, username, account["role"],
+                                account["grants"], account["restrict"])
+    except oidc.OIDCError as exc:
+        return _sso_fail(str(exc))
+    except (ValueError, auth.AuthUnavailable) as exc:
+        return _sso_fail(str(exc))
+    except k8s.ApiException as exc:
+        return _sso_fail(f"cannot write auth Secret: {exc.reason}")
+    actionlog.record("login", client_name=username, client_ip=ip,
+                     detail=json.dumps({"via": "oidc", "groups": groups[:20]}))
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(_OIDC_COOKIE, path=_OIDC_COOKIE_PATH)
+    _set_session(resp, username, account["role"])
+    return resp
 
 
 @app.post("/api/auth/setup")
@@ -426,7 +568,10 @@ async def users_add(request: Request):
     username = (d.get("username") or "").strip()
     role = d.get("role") or "viewer"
     await _user_admin(request, auth.store.add_user, username, d.get("password") or "", role,
-                      action="user_add", detail={"user": username, "role": role})
+                      d.get("grants") or {}, bool(d.get("restrict")),
+                      action="user_add", detail={"user": username, "role": role,
+                                                 "grants": d.get("grants") or {},
+                                                 "restrict": bool(d.get("restrict"))})
     return {"status": "created"}
 
 
@@ -436,6 +581,13 @@ async def users_update(username: str, request: Request):
     if d.get("role"):
         await _user_admin(request, auth.store.set_role, username, d["role"],
                           action="user_role", detail={"user": username, "role": d["role"]})
+    if "grants" in d or "restrict" in d:
+        current = auth.store.get_user(username) or {}
+        grants = d["grants"] if "grants" in d else current.get("grants", {})
+        restrict = d["restrict"] if "restrict" in d else current.get("restrict", False)
+        await _user_admin(request, auth.store.set_scopes, username, grants, restrict,
+                          action="user_scopes", detail={"user": username, "grants": grants,
+                                                        "restrict": bool(restrict)})
     if d.get("password"):
         await _user_admin(request, auth.store.set_password, username, d["password"],
                           action="user_password", detail={"user": username})
@@ -540,9 +692,27 @@ async def prometheus_metrics():
         "# HELP tifera_metrics_api_available 1 when metrics.k8s.io responds.",
         "# TYPE tifera_metrics_api_available gauge",
         f"tifera_metrics_api_available {1 if metrics_poller.available else 0}",
+        "# HELP tifera_audit_webhook_total Audit entries by webhook outcome.",
+        "# TYPE tifera_audit_webhook_total counter",
+        f'tifera_audit_webhook_total{{outcome="sent"}} {audit_forwarder.sent}',
+        f'tifera_audit_webhook_total{{outcome="failed"}} {audit_forwarder.failed}',
+        f'tifera_audit_webhook_total{{outcome="dropped"}} {audit_forwarder.dropped}',
     ]
     return PlainTextResponse("\n".join(lines) + "\n",
                              media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+def _other_consoles() -> list[dict]:
+    """TIFERA_OTHER_CONSOLES "name=https://url, ..." -> [{name, url}];
+    only http(s) URLs (they become links)."""
+    out = []
+    for item in cfg.OTHER_CONSOLES.split(","):
+        name, sep, url = item.strip().partition("=")
+        url = url.strip()
+        if sep and name.strip() and urlparse(url).scheme in ("http", "https") \
+                and urlparse(url).netloc:
+            out.append({"name": name.strip()[:60], "url": url})
+    return out
 
 
 @app.get("/api/config")
@@ -558,7 +728,10 @@ async def api_config(request: Request):
         "reconnectGraceSeconds": cfg.RECONNECT_GRACE_SECONDS,
         "kubectlConsole": kubeshell.available()[0],
         "kubectlRole": cfg.KUBECTL_MIN_ROLE,
-        "kubectlAllowed": ROLE_LEVEL.get(user.get("role"), 0) >= ROLE_LEVEL[cfg.KUBECTL_MIN_ROLE],
+        "kubectlAllowed": auth.cluster_wide(user, cfg.KUBECTL_MIN_ROLE),
+        "clusterName": cfg.CLUSTER_NAME,
+        "otherConsoles": _other_consoles(),
+        "nodeShell": cfg.NODE_SHELL,
         "anonymousViewer": cfg.ANONYMOUS_VIEWER,
     }
 
@@ -566,29 +739,45 @@ async def api_config(request: Request):
 # -- inventory, metrics, topology, events -------------------------------------
 
 @app.get("/api/pods")
-def api_pods():
-    return {"pods": inventory.snapshot()}
+def api_pods(request: Request):
+    user = _user(request)
+    return {"pods": [p for p in inventory.snapshot() if _sees(user, p["namespace"])]}
+
+
+def _metrics_view(user: dict, data: dict) -> dict:
+    pods = data.get("pods")
+    if not pods or auth.cluster_wide(user, "viewer"):
+        return data
+    return {**data, "pods": {t: v for t, v in pods.items()
+                             if _sees(user, t.partition("/")[0])}}
 
 
 @app.get("/api/metrics")
-def api_metrics():
-    return metrics_poller.latest()
+def api_metrics(request: Request):
+    return _metrics_view(_user(request), metrics_poller.latest())
 
 
 @app.get("/api/metrics/history")
-def api_metrics_history(target: str):
+def api_metrics_history(target: str, request: Request):
     # target = "ns/pod/container"; samples are [ts, cpu_millicores, mem_bytes]
+    _need(request, target.partition("/")[0], "viewer")
     return {"target": target, "samples": metrics_poller.history(target)}
 
 
 @app.get("/api/topology")
 def api_topology(request: Request, namespace: str = "", mounts: int = 0):
     # No namespace -> the per-namespace overview; with one -> its graph.
+    user = _user(request)
     try:
         if namespace:
+            _need(request, namespace, "viewer")
             return topology.graph(namespace, include_mounts=bool(mounts),
-                                  include_secrets=_user(request).get("role") != "viewer")
-        return topology.summary()
+                                  include_secrets=auth.role_at_least(user, namespace, "operator"))
+        data = topology.summary()
+        if not auth.cluster_wide(user, "viewer"):
+            data = {**data, "namespaces": [n for n in data["namespaces"]
+                                           if _sees(user, n["name"])]}
+        return data
     except k8s.ApiException as exc:
         raise HTTPException(status_code=502,
                             detail=f"K8s API error: {exc.reason} (HTTP {exc.status})") from None
@@ -598,10 +787,13 @@ def api_topology(request: Request, namespace: str = "", mounts: int = 0):
 def api_resources(request: Request):
     """Cached name index of non-pod resources for the command palette.
     Viewers never see Secrets (not even names)."""
-    items = resource_index.list()
-    if _user(request).get("role") == "viewer":
-        items = [r for r in items if r["kind"] != "Secret"]
-    return {"resources": items}
+    user = _user(request)
+    if auth.cluster_wide(user, "operator"):
+        return {"resources": resource_index.list()}
+    return {"resources": [
+        r for r in resource_index.list()
+        if (role := auth.effective_role(user, r["namespace"])) is not None
+        and (r["kind"] != "Secret" or role != "viewer")]}
 
 
 @app.get("/api/describe/{kind}/{namespace}/{name}")
@@ -609,7 +801,7 @@ def api_describe(kind: str, namespace: str, name: str, request: Request):
     """Read-only YAML for a resource. Secret values are always masked
     (last-applied annotation included); viewers cannot describe Secrets at
     all and get ConfigMap data and container env values redacted."""
-    viewer = _user(request).get("role") == "viewer"
+    viewer = auth.effective_role(_need(request, namespace, "viewer"), namespace) == "viewer"
     if kind == "Secret" and viewer:
         raise HTTPException(status_code=403, detail="viewers cannot read Secrets")
     try:
@@ -621,8 +813,12 @@ def api_describe(kind: str, namespace: str, name: str, request: Request):
         raise HTTPException(status_code=400, detail=f"unsupported kind: {kind}")
     data = ApiClient().sanitize_for_serialization(obj)
     data.get("metadata", {}).pop("managedFields", None)
+    owner = gitops.managed_by(data)
     data = resources.redact_for_viewer(data) if viewer else resources.mask_secret(data)
     editable = resources.writable(kind) and not viewer
+    if request.query_params.get("meta"):
+        return {"yaml": yaml.safe_dump(data, sort_keys=False), "editable": editable,
+                "managedBy": owner}
     return PlainTextResponse(
         yaml.safe_dump(data, sort_keys=False), media_type="text/yaml",
         headers={"X-Tifera-Editable": "1" if editable else "0"})
@@ -634,6 +830,7 @@ async def api_apply(kind: str, namespace: str, name: str, request: Request):
     by RBAC. Secrets/Pods are not editable here."""
     if not resources.writable(kind):
         raise HTTPException(status_code=400, detail=f"{kind} is not editable from the console")
+    _need(request, namespace)
     if namespace == cfg.NAMESPACE and not _is_admin(_user(request)):
         # Editing a workload here could run it as TifEra's ServiceAccount.
         raise HTTPException(status_code=403,
@@ -668,7 +865,10 @@ async def api_apply(kind: str, namespace: str, name: str, request: Request):
 # pods themselves (an admin may have printed the ServiceAccount token).
 
 def _recording_visible(user: dict, title: str) -> bool:
-    return _is_admin(user) or recordings.target_namespace(title) != cfg.NAMESPACE
+    if _is_admin(user):
+        return True
+    ns = recordings.target_namespace(title)
+    return ns != cfg.NAMESPACE and auth.role_at_least(user, ns or "", "operator")
 
 
 def _check_recording(request: Request, name: str) -> None:
@@ -756,15 +956,13 @@ def _collect_events(namespace: str, name: str) -> list[dict]:
     return events
 
 
-@app.get("/api/events")
-def api_events(namespace: str = "", name: str = ""):
-    """Events feed per namespace/pod (newest first)."""
+def _events_cached(namespace: str, name: str) -> list[dict]:
     key = (namespace, name)
     now = time.monotonic()
     with _events_lock:
         hit = _events_cache.get(key)
         if hit and now - hit[0] < _EVENTS_TTL:
-            return {"events": hit[1]}
+            return hit[1]
     try:
         events = _collect_events(namespace, name)
     except k8s.ApiException as exc:
@@ -774,6 +972,275 @@ def api_events(namespace: str = "", name: str = ""):
         if len(_events_cache) > 64:
             _events_cache.clear()
         _events_cache[key] = (now, events)
+    return events
+
+
+# -- workloads and nodes ---------------------------------------------------------
+
+def _api_error(exc: k8s.ApiException) -> HTTPException:
+    """Map a Kubernetes error for the browser: not-found, conflicts and
+    validation keep their status; everything else (including TifEra's own
+    ServiceAccount lacking a verb) is a 502 with the API's message."""
+    message = exc.reason or "error"
+    try:
+        message = json.loads(exc.body or "{}").get("message") or message
+    except (TypeError, ValueError):
+        pass
+    status = exc.status if exc.status in (404, 409, 422) else 502
+    if exc.status == 403:
+        message = f"TifEra's ServiceAccount is not allowed to do this ({message})"
+    return HTTPException(status_code=status, detail=f"K8s API: {message}")
+
+
+def _workload_pod_selector(kind: str, d: dict, jobs: list[dict]) -> dict:
+    if kind == "CronJob":
+        names = [j["name"] for j in jobs]
+        return {"matchExpressions": [{"key": "job-name", "operator": "In", "values": names}]} \
+            if names else {}
+    return (d.get("spec") or {}).get("selector") or {}
+
+
+@app.get("/api/workloads")
+def api_workloads(request: Request, namespace: str = ""):
+    user = _user(request)
+    if namespace:
+        _need(request, namespace, "viewer")
+    items, errors = workloads.list_all(namespace)
+    if not namespace and not auth.cluster_wide(user, "viewer"):
+        items = [w for w in items if _sees(user, w["namespace"])]
+    return {"workloads": items, "errors": errors}
+
+
+@app.get("/api/workloads/{kind}/{namespace}/{name}")
+def api_workload(kind: str, namespace: str, name: str, request: Request):
+    _need(request, namespace, "viewer")
+    try:
+        d = workloads.read(kind, namespace, name)
+    except workloads.ActionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    out = workloads.summarize(kind, d)
+    out["managedBy"] = gitops.managed_by(d)
+    out["history"], out["jobs"], out["warnings"] = [], [], []
+    try:
+        if kind == "CronJob":
+            out["jobs"] = workloads.cronjob_jobs(d)
+        else:
+            out["history"] = workloads.history(kind, d)
+    except k8s.ApiException as exc:
+        out["warnings"].append(f"history unavailable: {exc.reason} (HTTP {exc.status})")
+    out["podSelector"] = _workload_pod_selector(kind, d, out["jobs"])
+    out["events"] = _events_cached(namespace, name)[:50]
+    return out
+
+
+@app.post("/api/workloads/{kind}/{namespace}/{name}/{action}")
+async def api_workload_action(kind: str, namespace: str, name: str, action: str,
+                              request: Request):
+    user = _need(request, namespace)
+    if namespace == cfg.NAMESPACE and not _is_admin(user):
+        raise HTTPException(status_code=403, detail="TifEra's own namespace is admin-only")
+    raw = await _read_body(request, 4096)
+    try:
+        params = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        raise HTTPException(status_code=400, detail="request body must be JSON") from None
+    if not isinstance(params, dict):
+        raise HTTPException(status_code=400, detail="request body must be a JSON object")
+    try:
+        what = await asyncio.to_thread(workloads.act, kind, namespace, name, action, params)
+    except workloads.ActionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    actionlog.record(f"workload_{action}", **_client_of(request), namespace=namespace,
+                     detail=json.dumps({"kind": kind, "name": name, "what": what}))
+    return {"status": "ok", "message": f"{kind} {name}: {what}"}
+
+
+def _need_cluster(request: Request, minimum: str = "viewer") -> dict:
+    user = _user(request)
+    if not auth.cluster_wide(user, minimum):
+        raise HTTPException(status_code=403,
+                            detail=f"nodes are cluster-wide: this needs a cluster-wide {minimum} role")
+    return user
+
+
+def _node_usage() -> dict:
+    return {n["name"]: n for n in metrics_poller.latest().get("nodes") or ()}
+
+
+@app.get("/api/nodes")
+def api_nodes(request: Request):
+    _need_cluster(request)
+    try:
+        items = nodes.list_nodes()
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    counts: dict[str, int] = {}
+    for p in inventory.snapshot():
+        counts[p["node"]] = counts.get(p["node"], 0) + 1
+    usage = _node_usage()
+    for n in items:
+        n["pods"] = counts.get(n["name"], 0)
+        n["usage"] = usage.get(n["name"])
+    return {"nodes": items, "nodeShell": cfg.NODE_SHELL}
+
+
+@app.get("/api/nodes/{name}")
+def api_node(name: str, request: Request):
+    _need_cluster(request)
+    try:
+        out = nodes.read(name)
+        out["events"] = nodes.node_events(name)
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    out["pods"] = [p for p in inventory.snapshot() if p["node"] == name]
+    out["usage"] = _node_usage().get(name)
+    out["nodeShell"] = cfg.NODE_SHELL
+    return out
+
+
+@app.post("/api/nodes/{name}/{action}")
+def api_node_action(name: str, action: str, request: Request):
+    if action not in ("cordon", "uncordon", "drain", "shell"):
+        raise HTTPException(status_code=404, detail=f"unknown node action {action!r}")
+    try:
+        if action == "shell":
+            if not cfg.NODE_SHELL:
+                raise HTTPException(status_code=404,
+                                    detail="node shell is disabled (Helm nodeShell.enabled)")
+            try:
+                result = nodeshell.create(name, _user(request).get("username", ""))
+            except nodeshell.NodeShellError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            detail = {"pod": result["pod"]}
+        elif action == "drain":
+            result = nodes.drain(name)
+            detail = {"evicted": len(result["evicted"]), "failed": len(result["failed"]),
+                      "skipped": len(result["skipped"])}
+        else:
+            nodes.cordon(name, action == "cordon")
+            result, detail = {"node": name}, {}
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    actionlog.record(f"node_{action}", **_client_of(request),
+                     detail=json.dumps({"node": name, **detail}))
+    return {"status": "ok", **result}
+
+
+# -- generic resource browser (read-only) -------------------------------------------
+
+def _browse_need(user: dict, k: dict) -> str:
+    # Custom resources can hold anything (credentials in specs are common):
+    # operators only. Built-in kinds: viewers, with viewer redaction.
+    return "viewer" if k["builtin"] else "operator"
+
+
+def _browse_kind(group: str, version: str, plural: str) -> dict:
+    try:
+        return browse.discovery.find(group, version, plural)
+    except browse.BrowseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+
+
+@app.get("/api/browse/kinds")
+def api_browse_kinds(request: Request):
+    user = _user(request)
+    try:
+        kinds = browse.discovery.kinds()
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    top = auth.max_role(user)
+    out = []
+    for k in kinds:
+        need = _browse_need(user, k)
+        if not k["namespaced"] and not auth.cluster_wide(user, need):
+            continue
+        if ROLE_LEVEL[top] < ROLE_LEVEL[need]:
+            continue
+        out.append(k)
+    return {"kinds": out}
+
+
+@app.get("/api/browse/list")
+def api_browse_list(request: Request, group: str = "", version: str = "", plural: str = "",
+                    namespace: str = ""):
+    user = _user(request)
+    k = _browse_kind(group, version, plural)
+    need = _browse_need(user, k)
+    if not k["namespaced"] or not namespace:
+        everything = auth.cluster_wide(user, need)
+        if not k["namespaced"] and not everything:
+            raise HTTPException(status_code=403, detail="cluster-scoped: needs a cluster-wide role")
+    else:
+        _need(request, namespace, need)
+        everything = True
+    try:
+        data = browse.list_objects(k, namespace if k["namespaced"] else "")
+    except browse.BrowseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    if not everything:
+        data["items"] = [i for i in data["items"]
+                         if auth.role_at_least(user, i["namespace"], need)]
+    return {"kind": k, **data}
+
+
+@app.get("/api/browse/object")
+def api_browse_object(request: Request, group: str = "", version: str = "", plural: str = "",
+                      namespace: str = "", name: str = ""):
+    user = _user(request)
+    k = _browse_kind(group, version, plural)
+    need = _browse_need(user, k)
+    if k["namespaced"]:
+        _need(request, namespace, need)
+        viewer = auth.effective_role(user, namespace) == "viewer"
+    else:
+        if not auth.cluster_wide(user, need):
+            raise HTTPException(status_code=403, detail="cluster-scoped: needs a cluster-wide role")
+        viewer = user.get("role") == "viewer"
+    try:
+        obj = browse.get_object(k, namespace if k["namespaced"] else "", name)
+    except browse.BrowseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except k8s.ApiException as exc:
+        raise _api_error(exc) from None
+    owner = gitops.managed_by(obj)
+    obj = resources.redact_for_viewer(obj) if viewer else resources.mask_secret(obj)
+    return {"yaml": yaml.safe_dump(obj, sort_keys=False), "managedBy": owner, "kind": k}
+
+
+@app.get("/api/diagnose/{namespace}/{pod}")
+def api_diagnose(namespace: str, pod: str, request: Request):
+    """Rule-based "why is this pod unhealthy" with fix hints. Viewers get
+    no termination messages (application-written, may hold anything)."""
+    user = _need(request, namespace, "viewer")
+    try:
+        obj = k8s.CoreV1Api().read_namespaced_pod(pod, namespace)
+    except k8s.ApiException as exc:
+        raise HTTPException(status_code=404 if exc.status == 404 else 502,
+                            detail=f"K8s API error: {exc.reason} (HTTP {exc.status})") from None
+    raw = ApiClient().sanitize_for_serialization(obj)
+    operator = auth.role_at_least(user, namespace, "operator")
+    findings = diagnose.diagnose(raw, _events_cached(namespace, pod), messages=operator)
+    return {"pod": pod, "namespace": namespace, "findings": findings}
+
+
+@app.get("/api/events")
+def api_events(request: Request, namespace: str = "", name: str = ""):
+    """Events feed per namespace/pod (newest first)."""
+    user = _user(request)
+    if namespace:
+        _need(request, namespace, "viewer")
+        return {"events": _events_cached(namespace, name)}
+    events = _events_cached("", "")
+    if not auth.cluster_wide(user, "viewer"):
+        events = [e for e in events if _sees(user, e["namespace"])]
     return {"events": events}
 
 
@@ -783,6 +1250,7 @@ def api_events(namespace: str = "", name: str = ""):
 def api_pod_delete(namespace: str, pod: str, request: Request):
     """Restart = delete and let the controller reschedule. The frontend adds
     the extra self-termination confirmation for TifEra's own pod."""
+    _need(request, namespace)
     v1 = k8s.CoreV1Api()
     try:
         v1.delete_namespaced_pod(pod, namespace)
@@ -794,7 +1262,8 @@ def api_pod_delete(namespace: str, pod: str, request: Request):
 
 
 @app.get("/api/pods/{namespace}/{pod}/yaml")
-def api_pod_yaml(namespace: str, pod: str):
+def api_pod_yaml(namespace: str, pod: str, request: Request):
+    _need(request, namespace)
     v1 = k8s.CoreV1Api()
     try:
         obj = v1.read_namespaced_pod(pod, namespace)
@@ -811,7 +1280,7 @@ def api_pod_yaml(namespace: str, pod: str):
 def api_debug(namespace: str, pod: str, request: Request, container: str = ""):
     """Attach an ephemeral debug container; the console then opens a
     normal terminal session on the returned container name."""
-    _check_pod_access(_user(request), namespace, pod)
+    _check_pod_access(_need(request, namespace), namespace, pod)
     try:
         name = debug.create_debug_container(namespace, pod, container)
     except k8s.ApiException as exc:
@@ -829,13 +1298,13 @@ def api_debug(namespace: str, pod: str, request: Request, container: str = ""):
 
 @app.get("/api/fs/{namespace}/{pod}/{container}/list")
 def fs_list(namespace: str, pod: str, container: str, request: Request, path: str = "/"):
-    _check_pod_access(_user(request), namespace, pod)
+    _check_pod_access(_need(request, namespace), namespace, pod)
     return {"path": path, "entries": _fs(fsops.list_dir, namespace, pod, container, path)}
 
 
 @app.get("/api/fs/{namespace}/{pod}/{container}/file")
 def fs_read(namespace: str, pod: str, container: str, path: str, request: Request):
-    _check_pod_access(_user(request), namespace, pod)
+    _check_pod_access(_need(request, namespace), namespace, pod)
     data = _fs(fsops.read_file, namespace, pod, container, path, cfg.EDIT_MAX_BYTES)
     mtime = _fs(fsops.stat_mtime, namespace, pod, container, path)
     return {"path": path, "text": data.decode("utf-8", "replace"),
@@ -848,7 +1317,7 @@ async def fs_write(namespace: str, pod: str, container: str, request: Request,
     """Save from the built-in editor. Last-write-wins, but the second writer
     is told the file changed underneath them first: pass the mtime
     from load time; a mismatch returns 409 unless force=1."""
-    await asyncio.to_thread(_check_pod_access, _user(request), namespace, pod)
+    await asyncio.to_thread(_check_pod_access, _need(request, namespace), namespace, pod)
     body = await _read_body(request, cfg.EDIT_MAX_BYTES, "file")
     if mtime >= 0 and not force:
         current = await asyncio.to_thread(
@@ -870,7 +1339,7 @@ async def fs_upload(namespace: str, pod: str, container: str, request: Request,
     """Chunked upload - the client slices the file and sends sequential
     requests with append=1 after the first. The size limit is enforced on
     the bytes actually received, not on the client's claimed `total`."""
-    user = _user(request)
+    user = _need(request, namespace)
     await asyncio.to_thread(_check_pod_access, user, namespace, pod)
     if total and total > cfg.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "file exceeds the configured upload limit")
@@ -905,7 +1374,7 @@ def fs_download(namespace: str, pod: str, container: str, request: Request,
                 path: str, dir: int = 0):
     """Stream a file, or a directory as tar.gz. Logged when the transfer
     ends, with the bytes actually sent and whether it completed."""
-    _check_pod_access(_user(request), namespace, pod)
+    _check_pod_access(_need(request, namespace), namespace, pod)
     generator = _fs(fsops.download, namespace, pod, container, path, as_tar=bool(dir))
     name = path.rstrip("/").rpartition("/")[2] or "root"
     filename = f"{name}.tar.gz" if dir else name
@@ -935,7 +1404,7 @@ def fs_download(namespace: str, pod: str, container: str, request: Request,
 @app.post("/api/fs/{namespace}/{pod}/{container}/op")
 async def fs_op(namespace: str, pod: str, container: str, request: Request):
     """Inline actions: {"op": mkdir|rename|delete|chmod, "path", ...}."""
-    await asyncio.to_thread(_check_pod_access, _user(request), namespace, pod)
+    await asyncio.to_thread(_check_pod_access, _need(request, namespace), namespace, pod)
     data = await _json(request)
     op, path = data.get("op"), data.get("path", "")
     if not path or not isinstance(path, str):
@@ -965,7 +1434,7 @@ async def fs_op(namespace: str, pod: str, container: str, request: Request):
 @app.get("/api/fs/{namespace}/{pod}/{container}/df")
 def fs_df(namespace: str, pod: str, container: str, request: Request):
     """Opt-in disk usage sampling via exec `df`."""
-    _check_pod_access(_user(request), namespace, pod)
+    _check_pod_access(_need(request, namespace), namespace, pod)
     return {"filesystems": _fs(fsops.disk_usage, namespace, pod, container)}
 
 
@@ -974,6 +1443,7 @@ def fs_df(namespace: str, pod: str, container: str, request: Request):
 @app.post("/api/editor")
 async def api_editor(request: Request):
     data = await _json(request)
+    _need(request, str(data.get("namespace", "")))
     target = target_key(data.get("namespace", ""), data.get("pod", ""),
                         data.get("container", ""))
     path = data.get("path", "")
@@ -988,11 +1458,12 @@ async def api_editor(request: Request):
 # -- logs: REST download + WS follow -------------------------------------
 
 @app.get("/api/logs/{namespace}/{pod}/{container}")
-def api_logs(namespace: str, pod: str, container: str,
+def api_logs(namespace: str, pod: str, container: str, request: Request,
              tailLines: int = 0, previous: int = 0, sinceSeconds: int = 0,
              timestamps: int = 0):
     """Download logs with tail/time-range selection. Streamed: a full log
     can be gigabytes, far beyond the pod's memory limit."""
+    _need(request, namespace)
     v1 = k8s.CoreV1Api()
     kwargs: dict = {"container": container, "previous": bool(previous),
                     "timestamps": bool(timestamps), "_preload_content": False}
@@ -1021,16 +1492,31 @@ def api_logs(namespace: str, pod: str, container: str,
 
 # -- action log ---------------------------------------------------------
 
+def _action_visible(user: dict, entry: dict) -> bool:
+    """Cluster-wide operators see the whole log; namespace-scoped users see
+    actions in namespaces where they are operators."""
+    ns = entry.get("namespace") or ""
+    return bool(ns) and auth.role_at_least(user, ns, "operator")
+
+
 @app.get("/api/actions")
-def api_actions(limit: int = 200):
-    return {"actions": actionlog.recent(limit=clamp_limit(limit))}
+def api_actions(request: Request, limit: int = 200):
+    user = _user(request)
+    entries = actionlog.recent(limit=clamp_limit(limit))
+    if not auth.cluster_wide(user, "operator"):
+        entries = [e for e in entries if _action_visible(user, e)]
+    return {"actions": entries}
 
 
 @app.get("/api/actions/export")
-def api_actions_export():
+def api_actions_export(request: Request):
+    user = _user(request)
+    everything = auth.cluster_wide(user, "operator")
+
     def lines():
         for line in actionlog.iter_jsonl():
-            yield line + "\n"
+            if everything or _action_visible(user, json.loads(line)):
+                yield line + "\n"
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={
         "Content-Disposition": "attachment; filename=tifera-actions.jsonl"})
 
@@ -1056,20 +1542,95 @@ def snippets_delete(snippet_id: int):
     return {"status": "deleted"}
 
 
+# -- runbooks ---------------------------------------------------------------
+
+@app.get("/api/runbooks")
+def runbooks_list(tag: str = ""):
+    return {"runbooks": runbook_store.list(tag)}
+
+
+async def _runbook_save(request: Request, runbook_id: int | None):
+    data = await _json(request)
+    user = _user(request).get("username", "")
+    try:
+        rb = await asyncio.to_thread(runbook_store.save, data, user, runbook_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except KeyError:
+        raise HTTPException(status_code=404, detail="no such runbook") from None
+    actionlog.record("runbook_save", **_client_of(request),
+                     detail=json.dumps({"id": rb["id"], "title": rb["title"]}))
+    return rb
+
+
+@app.post("/api/runbooks")
+async def runbooks_add(request: Request):
+    return await _runbook_save(request, None)
+
+
+@app.put("/api/runbooks/{runbook_id}")
+async def runbooks_update(runbook_id: int, request: Request):
+    return await _runbook_save(request, runbook_id)
+
+
+@app.delete("/api/runbooks/{runbook_id}")
+def runbooks_delete(runbook_id: int, request: Request):
+    if not runbook_store.delete(runbook_id):
+        raise HTTPException(status_code=404, detail="no such runbook")
+    actionlog.record("runbook_delete", **_client_of(request),
+                     detail=json.dumps({"id": runbook_id}))
+    return {"status": "deleted"}
+
+
 # -- /ws/events: server-pushed inventory, presence, metrics, rbac deltas ----------
 
-def _scrub_for_viewer(msg: dict) -> dict | None:
-    """Viewers see that shells exist (badge counts), not who holds them or
-    their session IDs, and never which files are open in an editor."""
+def _view_for(user: dict, msg: dict, cache: dict | None = None) -> dict | None:
+    """One subscriber's view of a broadcast. Namespaces the user cannot see
+    are dropped entirely. Where they are only a viewer they see that shells
+    exist (badge counts), not who holds them or their session IDs, and never
+    which files are open in an editor."""
+    if cache is None:
+        cache = {}
+
+    def role_in(ns: str) -> str | None:
+        if ns not in cache:
+            cache[ns] = auth.effective_role(user, ns)
+        return cache[ns]
+
+    def presence_view(target: str, sessions: list) -> list | None:
+        role = role_in(target.partition("/")[0])
+        if role is None:
+            return None
+        return sessions if role != "viewer" else [{"target": target} for _ in sessions]
+
     kind = msg.get("type")
     if kind == "editor":
-        return None
+        return msg if role_in(msg.get("target", "").partition("/")[0]) not in (None, "viewer") \
+            else None
     if kind == "presence":
-        return {**msg, "sessions": [{"target": msg["target"]} for _ in msg.get("sessions", ())]}
-    if kind == "hello":
-        return {**msg, "presence": {t: [{"target": t} for _ in lst]
-                                    for t, lst in (msg.get("presence") or {}).items()}}
+        sessions = presence_view(msg["target"], msg.get("sessions", ()))
+        return None if sessions is None else {**msg, "sessions": sessions}
+    if kind == "pod":
+        return msg if role_in((msg.get("pod") or {}).get("namespace", "")) else None
+    if kind == "metrics":
+        return _metrics_view(user, msg)
+    if kind in ("hello", "snapshot"):
+        out = {**msg, "pods": [p for p in msg.get("pods") or () if role_in(p["namespace"])]}
+        if kind == "hello":
+            out["presence"] = {t: v for t, lst in (msg.get("presence") or {}).items()
+                               if (v := presence_view(t, lst)) is not None}
+            out["metrics"] = _metrics_view(user, msg.get("metrics") or {})
+        return out
     return msg
+
+
+def _scrub_for_viewer(msg: dict) -> dict | None:
+    return _view_for({"username": "", "role": "viewer"}, msg)
+
+
+def _unfiltered(user: dict) -> bool:
+    """Cluster-wide operators and admins without grants see broadcasts as-is."""
+    return auth.cluster_wide(user, "operator") and not user.get("grants")
 
 
 def _hello() -> dict:
@@ -1093,20 +1654,24 @@ async def ws_events(ws: WebSocket):
         await ws.close(code=4401)
         return
     await ws.accept()
-    viewer = user["role"] == "viewer"
     client_id = ws.query_params.get("clientId", "")
     counts: dict = app.state.event_clients
     if client_id:
         counts[client_id] = counts.get(client_id, 0) + 1
     q = broadcaster.subscribe()
-    watcher = asyncio.create_task(
-        _revocation_watch(ws, ws.cookies.get(cfg.SESSION_COOKIE), "viewer"))
+    holder = {"user": user}
+    watcher = asyncio.create_task(_revocation_watch(
+        ws, ws.cookies.get(cfg.SESSION_COOKIE), lambda u: _allowed(u, "viewer"), holder))
+    seen_user, cache = None, {}
     try:
         msg = _hello()
         while True:
             if msg is RESYNC or msg.get("type") == RESYNC["type"]:
                 msg = {**_hello(), "resync": True}   # fell behind: start over
-            out = _scrub_for_viewer(msg) if viewer else msg
+            current = holder["user"]
+            if current is not seen_user:
+                seen_user, cache = current, {}    # grants may have changed
+            out = msg if _unfiltered(current) else _view_for(current, msg, cache)
             if out is not None:
                 await ws.send_json(out)
             msg = await q.get()
@@ -1153,7 +1718,7 @@ async def ws_terminal(ws: WebSocket, namespace: str, pod: str, container: str):
     if not _origin_ok(ws):
         await ws.close(code=4403)
         return
-    user = _ws_user(ws, "operator")
+    user = _ws_user(ws, "operator", namespace)
     if user is None:
         await ws.close(code=4401)
         return
@@ -1185,6 +1750,9 @@ async def ws_terminal(ws: WebSocket, namespace: str, pod: str, container: str):
     # The guard checks the pod actually being attached to (a join names its
     # session, not the URL's target).
     guard_ns, guard_pod = (session.namespace, session.pod) if session else (namespace, pod)
+    if not auth.role_at_least(user, guard_ns, "operator"):
+        await fail(f"no operator access to namespace {guard_ns!r}")
+        return
     if not _is_admin(user) and await asyncio.to_thread(_protected_pod, guard_ns, guard_pod):
         await fail(_PROTECTED_DETAIL)
         return
@@ -1194,7 +1762,8 @@ async def ws_terminal(ws: WebSocket, namespace: str, pod: str, container: str):
             session = await asyncio.to_thread(
                 sessions.create, namespace, pod, container,
                 owner=username, client_id=client_id, client_ip=client_ip,
-                shell=p.get("shell"))
+                shell=nodeshell.COMMAND if nodeshell.is_node_shell(namespace, pod)
+                else p.get("shell"))
         except ShellNotFound as exc:
             await fail(str(exc), shellNotFound=True)
             return
@@ -1232,8 +1801,9 @@ async def ws_terminal(ws: WebSocket, namespace: str, pod: str, container: str):
 
     forward = asyncio.create_task(_pump_to_browser(
         ws, outbox, lambda: {"type": "exit", "message": session.exit_message}))
-    watcher = asyncio.create_task(
-        _revocation_watch(ws, ws.cookies.get(cfg.SESSION_COOKIE), "operator"))
+    watcher = asyncio.create_task(_revocation_watch(
+        ws, ws.cookies.get(cfg.SESSION_COOKIE),
+        lambda u: auth.role_at_least(u, guard_ns, "operator")))
     try:
         while True:
             msg = await ws.receive()
@@ -1276,7 +1846,7 @@ async def ws_kubectl(ws: WebSocket):
     if not _origin_ok(ws):
         await ws.close(code=4403)
         return
-    user = _ws_user(ws, cfg.KUBECTL_MIN_ROLE)
+    user = _ws_user(ws, cfg.KUBECTL_MIN_ROLE, cluster=True)
     if user is None:
         await ws.close(code=4401)
         return
@@ -1305,8 +1875,9 @@ async def ws_kubectl(ws: WebSocket):
 
     forward = asyncio.create_task(_pump_to_browser(
         ws, outbox, lambda: {"type": "exit", "message": shell.exit_message}))
-    watcher = asyncio.create_task(
-        _revocation_watch(ws, ws.cookies.get(cfg.SESSION_COOKIE), cfg.KUBECTL_MIN_ROLE))
+    watcher = asyncio.create_task(_revocation_watch(
+        ws, ws.cookies.get(cfg.SESSION_COOKIE),
+        lambda u: auth.cluster_wide(u, cfg.KUBECTL_MIN_ROLE)))
     try:
         while True:
             msg = await ws.receive()
@@ -1342,7 +1913,7 @@ async def ws_logs(ws: WebSocket, namespace: str, pod: str, container: str):
     if not _origin_ok(ws):
         await ws.close(code=4403)
         return
-    if _ws_user(ws, "operator") is None:
+    if _ws_user(ws, "operator", namespace) is None:
         await ws.close(code=4401)
         return
     await ws.accept()
@@ -1363,8 +1934,9 @@ async def ws_logs(ws: WebSocket, namespace: str, pod: str, container: str):
         return
 
     forward = asyncio.create_task(_pump_to_browser(ws, outbox, lambda: {"type": "eof"}))
-    watcher = asyncio.create_task(
-        _revocation_watch(ws, ws.cookies.get(cfg.SESSION_COOKIE), "operator"))
+    watcher = asyncio.create_task(_revocation_watch(
+        ws, ws.cookies.get(cfg.SESSION_COOKIE),
+        lambda u: auth.role_at_least(u, namespace, "operator")))
     try:
         while True:
             msg = await ws.receive()

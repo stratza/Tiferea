@@ -26,6 +26,59 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
     verbs: ["get", "list"]
+  # Workload pages, revision history, CronJobs and the read-only resource
+  # browser. Custom resources need extra rules: rbac.extraReadResources.
+  - apiGroups: ["apps"]
+    resources: ["controllerrevisions"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "persistentvolumes", "serviceaccounts",
+                "resourcequotas", "limitranges", "replicationcontrollers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "ingressclasses", "networkpolicies"]
+    verbs: ["get", "list"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list"]
+  {{- with .Values.rbac.extraReadResources }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  {{- if .Values.rbac.allowWorkloadActions }}
+  # Rollout restart / scale / pause / undo and CronJob suspend (patch);
+  # CronJob "run now" creates a Job (rbac.allowWorkloadActions).
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["patch"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+  {{- end }}
+  {{- if .Values.rbac.allowNodeActions }}
+  # Node cordon/uncordon (patch) and drain via the Eviction API, which
+  # honours PodDisruptionBudgets (rbac.allowNodeActions; admin-only in the UI).
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  {{- end }}
   {{- if .Values.rbac.allowApply }}
   # YAML apply / edit from the console (update verb).
   - apiGroups: [""]
@@ -80,6 +133,38 @@ subjects:
     name: {{ include "tifera.fullname" . }}
     namespace: {{ .Release.Namespace }}
 ---
+{{- if .Values.nodeShell.enabled }}
+# Node shell (nodeShell.enabled): short-lived privileged pods in this
+# namespace only. The namespace must admit privileged pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "tifera.fullname" . }}-node-shell
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tifera.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "tifera.fullname" . }}-node-shell
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tifera.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "tifera.fullname" . }}-node-shell
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tifera.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- end }}
 # Namespaced Role for TifEra's own auth Secret (users + session signing key).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

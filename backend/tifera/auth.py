@@ -12,6 +12,13 @@ Roles (increasing power): viewer < operator < admin.
              TIFERA_KUBECTL_MIN_ROLE=operator).
   admin    - operator + user management + TifEra's own pods + kubectl.
 
+Namespace scoping: a user's `role` applies cluster-wide; `grants` maps
+namespace glob patterns to viewer/operator and can only raise the role there.
+With `restrict` the user sees nothing but the namespaces a grant matches (at
+the granted role). Admin is cluster-wide only and cannot be restricted. The
+kubectl console runs as TifEra's ServiceAccount, so grants never unlock it
+and restricted users never get it.
+
 Passwords are hashed with scrypt (stdlib). Sessions are HMAC-signed tokens
 in an HttpOnly, SameSite=Strict cookie. They are stateless apart from two
 revocation mechanisms: a per-user token version (bumped by a password change
@@ -23,6 +30,7 @@ error at startup and overwrite every account.
 """
 
 import base64
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -47,8 +55,83 @@ UNKNOWN = "unknown"   # not loaded yet / load failed - refuse setup and login
 ABSENT = "absent"     # the Secret does not exist: first-run setup allowed
 READY = "ready"       # loaded
 
+GRANT_ROLES = ("viewer", "operator")
+_MAX_GRANTS = 64
+# Namespace names (RFC 1123 label) plus the glob characters * and ?.
+_NS_PATTERN_RE = re.compile(r"^[a-z0-9*?][-a-z0-9*?]{0,62}$")
+
 _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32, "maxmem": 64 * 1024 * 1024}
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")
+
+
+def normalize_scopes(role: str, grants, restrict) -> tuple[dict, bool]:
+    """Validate a user's namespace grants; returns (grants, restrict).
+    Raises ValueError with a message fit for the admin UI."""
+    grants = grants or {}
+    if not isinstance(grants, dict):
+        raise ValueError("grants must map namespace patterns to roles")
+    if len(grants) > _MAX_GRANTS:
+        raise ValueError(f"at most {_MAX_GRANTS} namespace grants per user")
+    clean = {}
+    for raw, grole in grants.items():
+        pattern = str(raw).strip()
+        if not _NS_PATTERN_RE.match(pattern):
+            raise ValueError(f"invalid namespace pattern: {pattern!r} "
+                             "(lowercase letters, digits, '-', '*' and '?')")
+        if grole not in GRANT_ROLES:
+            raise ValueError(f"namespace grants are viewer or operator, not {grole!r}")
+        clean[pattern] = grole
+    restrict = bool(restrict)
+    if restrict and role == "admin":
+        raise ValueError("admins are cluster-wide; remove the restriction or pick another role")
+    if restrict and not clean:
+        raise ValueError("a restricted user needs at least one namespace grant")
+    return clean, restrict
+
+
+def effective_role(user: dict | None, namespace: str) -> str | None:
+    """The user's role in `namespace`, or None if they may not see it."""
+    if not user or user.get("role") not in ROLES:
+        return None
+    matched = [g for p, g in (user.get("grants") or {}).items()
+               if fnmatch.fnmatchcase(namespace, p)]
+    if user.get("restrict"):
+        return max(matched, key=ROLE_LEVEL.__getitem__) if matched else None
+    return max([user["role"], *matched], key=ROLE_LEVEL.__getitem__)
+
+
+def role_at_least(user: dict | None, namespace: str, minimum: str) -> bool:
+    role = effective_role(user, namespace)
+    return role is not None and ROLE_LEVEL[role] >= ROLE_LEVEL[minimum]
+
+
+def max_role(user: dict | None) -> str | None:
+    """The highest role the user holds anywhere (route-level gate)."""
+    if not user or user.get("role") not in ROLES:
+        return None
+    roles = list((user.get("grants") or {}).values())
+    if not user.get("restrict"):
+        roles.append(user["role"])
+    return max(roles, key=ROLE_LEVEL.__getitem__) if roles else None
+
+
+def cluster_wide(user: dict | None, minimum: str) -> bool:
+    """True if the user holds `minimum` everywhere (not via grants, not
+    restricted) - for cluster-scoped data and the kubectl console."""
+    return bool(user) and not user.get("restrict") and user.get("role") in ROLES \
+        and ROLE_LEVEL[user["role"]] >= ROLE_LEVEL[minimum]
+
+
+def _public(username: str, rec: dict) -> dict:
+    """The parts of a user record a session (and the UI) may see."""
+    out = {"username": username, "role": rec["role"]}
+    if rec.get("grants"):
+        out["grants"] = dict(rec["grants"])
+    if rec.get("restrict"):
+        out["restrict"] = True
+    if rec.get("source", "local") != "local":
+        out["source"] = rec["source"]
+    return out
 
 
 class AuthUnavailable(RuntimeError):
@@ -304,25 +387,38 @@ class AuthStore:
             self._require_ready()
             u = self._users.get(username)
             stored = u["password"] if u else None
-        if _checked_verify(password, stored) and u:
-            return {"username": username, "role": u["role"]}
+        if stored and _checked_verify(password, stored) and u:
+            return _public(username, u)
+        if not stored:
+            _checked_verify(password, None)   # same cost for SSO-only accounts
         return None
 
     def list_users(self) -> list[dict]:
         with self._lock:
-            return [{"username": n, "role": u["role"]} for n, u in sorted(self._users.items())]
+            return [_public(n, u) for n, u in sorted(self._users.items())]
 
-    def add_user(self, username: str, password: str, role: str) -> None:
+    def get_user(self, username: str) -> dict | None:
+        with self._lock:
+            rec = self._users.get(username)
+            return _public(username, rec) if rec else None
+
+    def add_user(self, username: str, password: str, role: str,
+                 grants: dict | None = None, restrict: bool = False) -> None:
         _validate_username(username)
         _validate_password(password)
         if role not in ROLES:
             raise ValueError(f"invalid role: {role}")
+        grants, restrict = normalize_scopes(role, grants, restrict)
         hashed = hash_password(password)
 
         def change(users: dict) -> None:
             if username in users:
                 raise ValueError("user already exists")
             users[username] = {"role": role, "password": hashed, "tv": 0}
+            if grants:
+                users[username]["grants"] = grants
+            if restrict:
+                users[username]["restrict"] = True
         self._update(change)
 
     def set_role(self, username: str, role: str) -> None:
@@ -335,7 +431,25 @@ class AuthStore:
             if users[username]["role"] == "admin" and role != "admin" \
                     and sum(1 for u in users.values() if u["role"] == "admin") <= 1:
                 raise ValueError("cannot demote the last admin")
+            if role == "admin" and users[username].get("restrict"):
+                raise ValueError("admins are cluster-wide; remove the namespace restriction first")
             users[username]["role"] = role
+        self._update(change)
+
+    def set_scopes(self, username: str, grants: dict | None, restrict: bool) -> None:
+        """Replace a user's namespace grants. Takes effect on their next
+        request (sessions read the record live); open consoles re-check
+        within the revocation interval."""
+        def change(users: dict) -> None:
+            if username not in users:
+                raise ValueError("no such user")
+            clean, restricted = normalize_scopes(users[username]["role"], grants, restrict)
+            users[username].pop("grants", None)
+            users[username].pop("restrict", None)
+            if clean:
+                users[username]["grants"] = clean
+            if restricted:
+                users[username]["restrict"] = True
         self._update(change)
 
     def set_password(self, username: str, password: str) -> None:
@@ -346,6 +460,8 @@ class AuthStore:
         def change(users: dict) -> None:
             if username not in users:
                 raise ValueError("no such user")
+            if users[username].get("source", "local") != "local":
+                raise ValueError("this account signs in through SSO and has no password")
             users[username]["password"] = hashed
             users[username]["tv"] = users[username].get("tv", 0) + 1
         self._update(change)
@@ -367,6 +483,68 @@ class AuthStore:
                 raise ValueError("cannot remove the last admin")
             del users[username]
         self._update(change)
+
+    def upsert_sso_user(self, username: str, role: str, grants: dict, restrict: bool,
+                        source: str = "oidc") -> None:
+        """Create or refresh an SSO account from the identity provider's
+        groups (the provider is the source of truth for its role). Never
+        takes over a local account of the same name: that would let anyone
+        who controls the provider's usernames become a local admin."""
+        _validate_username(username)
+        if role not in ROLES:
+            raise ValueError(f"invalid role: {role}")
+        grants, restrict = normalize_scopes(role, grants, restrict)
+        taken = f"a local account named {username!r} already exists - sign in with its password"
+        with self._lock:
+            rec = self._users.get(username)
+        if rec is not None:
+            if rec.get("source", "local") == "local":
+                raise ValueError(taken)
+            if rec["role"] == role and rec.get("grants", {}) == grants \
+                    and bool(rec.get("restrict")) == restrict:
+                return              # unchanged: no Secret write per sign-in
+
+        def change(users: dict) -> None:
+            cur = users.get(username)
+            if cur is not None and cur.get("source", "local") == "local":
+                raise ValueError(taken)
+            new = {"role": role, "password": None, "tv": (cur or {}).get("tv", 0),
+                   "source": source}
+            if grants:
+                new["grants"] = grants
+            if restrict:
+                new["restrict"] = True
+            users[username] = new
+        self._update(change)
+
+    # -- sealed short-lived values (e.g. SSO sign-in state) ---------------------
+
+    def seal(self, purpose: str, data: dict) -> str:
+        """HMAC-protect `data`. `purpose` separates these MACs from session
+        tokens, so one can never be replayed as the other."""
+        payload = _b64e(json.dumps(data).encode())
+        return f"{payload}.{self._mac(purpose, payload)}"
+
+    def unseal(self, purpose: str, token: str | None) -> dict | None:
+        if not token or "." not in token:
+            return None
+        payload, _, sig = token.partition(".")
+        try:
+            if not hmac.compare_digest(sig, self._mac(purpose, payload)):
+                return None
+            data = json.loads(_b64d(payload).decode())
+        except (AuthUnavailable, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("exp", 0) < time.time():
+            return None
+        return data
+
+    def _mac(self, purpose: str, payload: str) -> str:
+        with self._lock:
+            key = self._signing_key
+        if key is None:
+            raise AuthUnavailable("authentication is not available yet")
+        return _b64e(hmac.new(key, f"{purpose}\x00{payload}".encode(), hashlib.sha256).digest())
 
     # -- session tokens (HMAC-signed) --------------------------------------
 
@@ -427,7 +605,7 @@ class AuthStore:
             rec = self._users.get(username)
         if rec is None or rec["role"] != role or data.get("v", 0) != rec.get("tv", 0):
             return None
-        return {"username": username, "role": role}
+        return _public(username, rec)
 
     def revoke_token(self, token: str | None) -> None:
         """Log out one session. Kept in memory until the token would expire

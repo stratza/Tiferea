@@ -4,7 +4,7 @@
 
 import { api, cpuToMillicores, el, fmtAge, fmtBytes, fmtCpu, memToBytes,
          qsClient, toast } from './util.js';
-import { canOperate, isSelfPod, off, on, state } from './state.js';
+import { canOperateIn, isSelfPod, off, on, state } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { openTerminal } from './terminal.js';
 import { openFiles } from './files.js';
@@ -12,6 +12,8 @@ import { openLogs } from './logsview.js';
 import { timeChart } from './chart.js';
 import { icon } from './icons.js';
 import { healthTone, statusText } from './pods.js';
+import { loadDiagnosis } from './diagnosis.js';
+import { loadRunbooks } from './runbooks.js';
 
 function usageCell(usage, requestQ, limitQ, fmt, toNumber) {
   const cell = el('div');
@@ -60,13 +62,14 @@ export function openPod(pod) {
   if (focusOrBlink(tabId)) return;
   const { namespace, name } = pod;
   const self = isSelfPod(namespace, name);
-  const op = canOperate();
+  const op = canOperateIn(namespace);
 
   const header = el('div', { class: 'page-head' });
   const containersBox = el('div', { class: 'table-wrap' });
   const dfBox = el('div', { class: 'df-box muted',
     text: 'Sample a container\'s filesystems with the disk button in its row.' });
   const eventsBox = el('div', { class: 'events-box' });
+  const diagBox = el('div', { class: 'findings', text: 'Diagnosing…' });
   const yamlBox = el('pre', { class: 'yaml-box hidden' });
   const sparks = new Map();  // container -> {cpu: chart, mem: chart, spec}
 
@@ -80,6 +83,9 @@ export function openPod(pod) {
 
   const root = el('div', { class: 'scroll-page' }, el('div', { class: 'page' },
     header,
+    card('Diagnosis', diagBox, {
+      extra: el('button', { class: 'card-link', onclick: () => diagnose() }, 'Re-check'),
+    }),
     card('Containers', containersBox, { cls: 'flush' }),
     el('div', { class: 'row2' },
       card('Events', eventsBox, {
@@ -219,9 +225,36 @@ export function openPod(pod) {
     }
   }
 
+  let diagTimer = null;
+  let lastStatus = '';
+  async function diagnose() {
+    const books = op ? await loadRunbooks() : [];
+    return loadDiagnosis(diagBox, namespace, name, (f) => {
+      const matched = books.filter((rb) => rb.tags.some((t) => t.toLowerCase() === f.code.toLowerCase()));
+      if (!matched.length) return null;
+      const cp = current();
+      const ctr = f.container || cp?.containers.find((c) => c.state === 'running')?.name || cp?.containers[0]?.name;
+      if (!ctr) return null;
+      return el('div', { class: 'finding-extra' }, ...matched.map((rb) => el('button', {
+        class: 'sm soft', title: `Open a shell in ${ctr} with this runbook`,
+        onclick: () => openTerminal(namespace, name, ctr, { runbook: rb.id }),
+      }, icon('book', 12), rb.title)));
+    });
+  }
+
   const rerender = () => { const p = current(); renderHeader(p); renderContainers(p); };
   const onPods = (m) => {
-    if (!m.pod || (m.pod.namespace === namespace && m.pod.name === name)) rerender();
+    if (!m.pod || (m.pod.namespace === namespace && m.pod.name === name)) {
+      rerender();
+      // Re-diagnose when the pod's status changes, at most every 3 s.
+      const p = current();
+      const status = p ? `${statusText(p)}|${p.restarts}|${p.containers.map((c) => c.state + c.ready).join()}` : 'gone';
+      if (status !== lastStatus && p) {
+        lastStatus = status;
+        clearTimeout(diagTimer);
+        diagTimer = setTimeout(diagnose, 3000);
+      }
+    }
   };
   const onMetrics = () => rerender();
   on('pods', onPods);
@@ -229,7 +262,11 @@ export function openPod(pod) {
 
   addTab({ id: tabId, title: name, icon: 'box', kind: 'pod', el: root,
            restore: { kind: 'pod', ns: namespace, name },
-           onClose: () => { off('pods', onPods); off('metrics', onMetrics); destroySparks(); } });
+           onClose: () => {
+             off('pods', onPods); off('metrics', onMetrics); destroySparks(); clearTimeout(diagTimer);
+           } });
   rerender();
+  { const p = current(); lastStatus = p ? `${statusText(p)}|${p.restarts}|${p.containers.map((c) => c.state + c.ready).join()}` : ''; }
+  diagnose();
   loadEvents();
 }

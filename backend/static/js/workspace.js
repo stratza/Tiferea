@@ -14,6 +14,11 @@ import { openTopology } from './topologyview.js';
 import { openActions, openEventsFeed, openSnippets } from './toolsview.js';
 import { openRecordings } from './recordings.js';
 import { openDescribe } from './describe.js';
+import { openWorkload, openWorkloads } from './workloads.js';
+import { openNode, openNodes } from './nodes.js';
+import { openBrowser, openObject } from './browser.js';
+import { openPodsTable } from './podstable.js';
+import { openRunbooks } from './runbooks.js';
 
 const KEY = 'tifera.workspace';
 
@@ -40,6 +45,14 @@ function dispatch(d) {
     case 'snippets': return openSnippets();
     case 'recordings': return openRecordings();
     case 'describe': return openDescribe(d.k, d.ns, d.name);
+    case 'workloads': return openWorkloads();
+    case 'workload': return openWorkload(d.k, d.ns, d.name);
+    case 'nodes': return openNodes();
+    case 'node': return openNode(d.name);
+    case 'browser': return openBrowser();
+    case 'object': return openObject(d.k, d.ns, d.name);
+    case 'podstable': return openPodsTable();
+    case 'runbooks': return openRunbooks();
     default: return undefined;
   }
 }

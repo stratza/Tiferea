@@ -6,6 +6,7 @@ import { $, api, el, qsClient, sessionLabel, toast, wsUrl } from './util.js';
 import { isMine, off, on } from './state.js';
 import { addTab, closeTab, focusOrBlink, getActive } from './tabs.js';
 import { icon } from './icons.js';
+import { runbookDrawer } from './runbooks.js';
 
 let seq = 0;
 const handles = new Map(); // tabId -> handle
@@ -119,6 +120,27 @@ export function openTerminal(namespace, pod, container, opts = {}) {
 
   const shellLabel = el('span', { class: 'term-shell', text: opts.shell || '…' });
 
+  // Runbook drawer (lazy): steps are pasted into this terminal.
+  let drawer = null;
+  const rbBtn = el('button', { title: 'Walk through a runbook in this shell', onclick: () => toggleRunbooks() },
+    icon('book', 14), 'Runbooks');
+  function toggleRunbooks(id = null) {
+    if (drawer && id === null) {
+      drawer.remove(); drawer = null; rbBtn.classList.remove('active'); fit.fit(); term.focus();
+      return;
+    }
+    drawer?.remove();
+    drawer = runbookDrawer({ namespace, pod, container }, (text, run) => {
+      if (exited) { toast('this session has ended', 'warn'); return; }
+      term.paste(text);
+      if (run) sendText('\r');
+      term.focus();
+    }, id);
+    termRow.append(drawer);
+    rbBtn.classList.add('active');
+    fit.fit();
+  }
+
   // Owner-only share toggle; collaborators get a leave button instead.
   const shareLabel = el('span', { text: 'Share' });
   const shareBtn = el('button', { class: 'share-btn', title: 'Share this session with other operators',
@@ -149,7 +171,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     el('span', { class: 'target-label', text: target, title: target }), shellLabel,
     el('span', { class: 'grow' }),
     el('label', { class: 'bcast-label', title: 'Include this terminal in broadcast input' }, bcast, 'Broadcast'),
-    snippetSel, searchInput,
+    rbBtn, snippetSel, searchInput,
     el('button', { class: 'icon-only', title: 'Smaller font', 'aria-label': 'Smaller font',
                    onclick: () => setFont(fontSize - 1) }, icon('textSmaller', 15)),
     el('button', { class: 'icon-only', title: 'Larger font', 'aria-label': 'Larger font',
@@ -158,7 +180,8 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     ...(joining ? joinCtrls : ownerCtrls));
 
   const termHost = el('div', { class: 'term-host' });
-  const root = el('div', { class: 'term-root' }, toolbar, banner, termHost);
+  const termRow = el('div', { class: 'term-row' }, termHost);
+  const root = el('div', { class: 'term-root' }, toolbar, banner, termRow);
 
   const term = new Terminal({
     scrollback: 10000,
@@ -370,4 +393,5 @@ export function openTerminal(namespace, pod, container, opts = {}) {
   resizeObserver.observe(termHost);
   connect(false);
   term.focus();
+  if (opts.runbook) toggleRunbooks(opts.runbook);
 }

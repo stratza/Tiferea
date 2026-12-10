@@ -1,8 +1,8 @@
 // TifEra console bootstrap. Authentication runs first; the rest of the app is
 // wired only after a session exists (boot), and gated by role.
 
-import { $, setClientName, toast } from './util.js';
-import { canKubectl, canOperate, connect, isMine, isViewer, on, state } from './state.js';
+import { $, api, el, setClientName, toast } from './util.js';
+import { canKubectl, canOperate, canOperateIn, connect, isMine, isViewer, on, state } from './state.js';
 import * as tree from './tree.js';
 import { broadcastLine, refreshThemes } from './terminal.js';
 import { openMetrics } from './metricsview.js';
@@ -10,6 +10,11 @@ import { openTopology } from './topologyview.js';
 import { openActions, openEventsFeed, openSnippets } from './toolsview.js';
 import { openKubectl } from './kubectl.js';
 import { openRecordings } from './recordings.js';
+import { openWorkloads } from './workloads.js';
+import { openNodes } from './nodes.js';
+import { openBrowser } from './browser.js';
+import { openPodsTable } from './podstable.js';
+import { openRunbooks } from './runbooks.js';
 import { initDashboard } from './dashboard.js';
 import { initPalette, openPalette } from './palette.js';
 import { initSettings, openSettings } from './settings.js';
@@ -44,11 +49,14 @@ $('#settings-btn').addEventListener('click', openSettings);
 
 const OPENERS = { kubectl: openKubectl, metrics: openMetrics, topology: openTopology,
                   events: openEventsFeed, actions: openActions,
-                  snippets: openSnippets, recordings: openRecordings };
+                  snippets: openSnippets, recordings: openRecordings,
+                  pods: openPodsTable, workloads: openWorkloads, nodes: openNodes,
+                  browser: openBrowser, runbooks: openRunbooks };
 // rail button -> the tab id its view opens as (for the active highlight)
 const VIEW_TAB = { kubectl: 'kubectl', metrics: 'metrics', topology: 'topology',
                    events: 'eventsfeed', actions: 'actions', snippets: 'snippets',
-                   recordings: 'recordings' };
+                   recordings: 'recordings', pods: 'podstable', workloads: 'workloads',
+                   nodes: 'nodes', browser: 'browser', runbooks: 'runbooks' };
 
 function boot(user) {
   document.body.dataset.role = user.role;
@@ -58,7 +66,7 @@ function boot(user) {
   // Viewers cannot use operator-only features; hide the entry points (the
   // server enforces the real boundary regardless).
   if (isViewer()) {
-    for (const v of ['kubectl', 'recordings', 'actions', 'snippets']) {
+    for (const v of ['kubectl', 'recordings', 'actions', 'snippets', 'runbooks']) {
       document.querySelector(`[data-open="${v}"]`)?.classList.add('hidden');
     }
     $('#bcast-toggle')?.classList.add('hidden');
@@ -67,6 +75,9 @@ function boot(user) {
   // The kubectl console runs as TifEra's ServiceAccount: admin-only unless
   // the server lowers TIFERA_KUBECTL_MIN_ROLE.
   if (!canKubectl()) document.querySelector('[data-open="kubectl"]')?.classList.add('hidden');
+  // Users limited to some namespaces get no cluster-scoped views.
+  if (user.restrict) document.querySelector('[data-open="nodes"]')?.classList.add('hidden');
+  initCluster();
 
   initRail();
   initSidebar();
@@ -97,6 +108,31 @@ function toggleBroadcast() {
   const open = !bar.classList.contains('hidden');
   $('#bcast-toggle').setAttribute('aria-pressed', String(open));
   if (open) $('#bcast-input').focus();
+}
+
+// -- cluster name + switcher to other TifEra consoles -------------------------
+
+async function initCluster() {
+  let cfg;
+  try { cfg = await api('/api/config'); } catch { return; }
+  const box = $('#cluster');
+  const others = cfg.otherConsoles || [];
+  if (!cfg.clusterName && !others.length) return;
+  if (cfg.clusterName) document.title = `${cfg.clusterName} · TifEra`;
+  const menu = el('div', { class: 'menu hidden', role: 'menu' },
+    el('div', { class: 'menu-label', text: 'Other clusters' }),
+    ...others.map((o) => el('a', { class: 'menu-item', role: 'menuitem', href: o.url, rel: 'noopener' },
+      icon('server', 14), el('span', { class: 'grow', text: o.name }), icon('external', 13))));
+  const btn = el('button', { class: 'cluster-btn', title: others.length ? 'Switch cluster' : 'Cluster',
+    'aria-haspopup': others.length ? 'menu' : null,
+    onclick: (e) => { if (!others.length) return; e.stopPropagation(); menu.classList.toggle('hidden'); } },
+  el('span', { class: 'cluster-dot' }),
+  el('span', { class: 'cluster-name', text: cfg.clusterName || 'this cluster' }),
+  others.length ? icon('chevronDown', 12) : null);
+  document.addEventListener('mousedown', (e) => { if (!box.contains(e.target)) menu.classList.add('hidden'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu.classList.add('hidden'); });
+  box.replaceChildren(btn, others.length ? menu : '');
+  box.classList.remove('hidden');
 }
 
 // -- rail ----------------------------------------------------------------
@@ -189,7 +225,7 @@ function wireChrome() {
     const shared = (m.sessions || []).filter((s) => s.shared && !isMine(s));
     const ids = new Set(shared.map((s) => s.sessionId));
     for (const s of shared) {
-      if (!knownShared.has(s.sessionId) && canOperate()) {
+      if (!knownShared.has(s.sessionId) && canOperateIn(m.target.split('/')[0])) {
         toast(`${s.owner || s.clientName || 'someone'} is sharing a shell in ${m.target}. `
               + 'Join it from Home or from the inventory.', 'info', 6000);
       }

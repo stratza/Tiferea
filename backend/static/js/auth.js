@@ -64,9 +64,20 @@ function setupScreen() {
   bindEnter([u, p, c], submit);
 }
 
-function loginScreen(allowViewer) {
+function loginScreen(allowViewer, sso) {
   const u = {}; const p = {};
   const err = el('div', { class: 'auth-err hidden' });
+  // A failed SSO round trip comes back as /?sso_error=...; show it once.
+  const params = new URLSearchParams(location.search);
+  if (params.get('sso_error')) {
+    showErr(err, params.get('sso_error'));
+    history.replaceState(null, '', location.pathname);
+  }
+  const ssoCtrls = sso && sso.enabled ? [
+    el('button', { class: 'auth-primary auth-sso', onclick: () => { location.href = '/api/auth/oidc/login'; } },
+      icon('shield', 15), `Sign in with ${sso.label || 'single sign-on'}`),
+    el('div', { class: 'auth-divider' }, el('span', { text: 'or use a local account' })),
+  ] : [];
   async function login() {
     err.classList.add('hidden');
     try {
@@ -89,10 +100,11 @@ function loginScreen(allowViewer) {
     el('p', { class: 'auth-note muted', text: 'Viewers get read-only access to non-sensitive data.' }),
   ] : [];
   shell('Sign in', null,
+    ...ssoCtrls,
     field('Username', 'text', u),
     field('Password', 'password', p),
     err,
-    el('button', { class: 'auth-primary', onclick: login }, 'Sign in'),
+    el('button', { class: sso && sso.enabled ? 'auth-viewer' : 'auth-primary', onclick: login }, 'Sign in'),
     ...viewerCtrls);
   u.el.focus();
   bindEnter([u, p], login);
@@ -125,7 +137,7 @@ export async function initAuth(ready) {
     setTimeout(() => initAuth(ready), 5000);
     return;
   }
-  if (s.status === 'absent') setupScreen(); else loginScreen(!!s.anonymousViewer);
+  if (s.status === 'absent') setupScreen(); else loginScreen(!!s.anonymousViewer, s.sso);
 }
 
 export async function logout() {
@@ -148,6 +160,19 @@ const ROLE_HINT = {
   operator: 'Operator · shells, files, logs and restarts',
   viewer: 'Viewer · read-only, no shells or Secrets',
 };
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+// "Viewer · operator in payments, team-*" / "Only team-* · read-only"
+export function scopeSummary(user) {
+  const grants = Object.entries(user.grants || {});
+  if (!grants.length) return ROLE_HINT[user.role] || user.role;
+  const ops = grants.filter(([, r]) => r === 'operator').map(([p]) => p);
+  if (user.restrict) {
+    return `Only ${grants.map(([p]) => p).join(', ')}`
+      + (ops.length ? ` · operator in ${ops.join(', ')}` : ' · read-only');
+  }
+  return ops.length ? `${cap(user.role)} · operator in ${ops.join(', ')}` : ROLE_HINT[user.role];
+}
 
 export function userMenu(user) {
   const admin = user.role === 'admin';
@@ -161,7 +186,7 @@ export function userMenu(user) {
       el('span', { class: `avatar ${avatarTone(user.username)}`, text: initials(user.username) }),
       el('div', {},
         el('div', { class: 'menu-head-name', text: user.username }),
-        el('div', { class: 'menu-head-sub', text: ROLE_HINT[user.role] || user.role }))),
+        el('div', { class: 'menu-head-sub', text: scopeSummary(user) }))),
     admin ? item('users', 'Manage users', openUsers) : null,
     admin ? el('div', { class: 'menu-sep' }) : null,
     user.anonymous ? null : item('power', 'Sign out everywhere', signOutEverywhere),
@@ -173,7 +198,7 @@ export function userMenu(user) {
   },
   el('span', { class: `avatar ${avatarTone(user.username)}`, text: initials(user.username) }),
   el('span', { class: 'account-name', text: user.username }),
-  el('span', { class: 'account-role', text: user.role.toUpperCase() }),
+  el('span', { class: 'account-role', text: user.restrict ? 'SCOPED' : user.role.toUpperCase() }),
   icon('chevronDown', 12));
 
   function open() {
@@ -206,14 +231,71 @@ export async function openUsers() {
   async function load() {
     try {
       const r = await api('/api/auth/users');
-      list.replaceChildren(...r.users.map((u) => el('div', { class: 'user-row' },
-        el('span', { class: `avatar ${avatarTone(u.username)}`, text: initials(u.username) }),
-        el('span', { class: 'user-name', text: u.username }),
-        roleSelect(u),
-        el('button', { class: 'danger icon-only', title: `Delete ${u.username}`,
-                       'aria-label': `Delete ${u.username}`, onclick: () => del(u.username) },
-          icon('trash', 15)))));
+      list.replaceChildren(...r.users.map((u) => {
+        const editor = el('div', { class: 'scope-editor hidden' });
+        const row = el('div', { class: 'user-row' },
+          el('span', { class: `avatar ${avatarTone(u.username)}`, text: initials(u.username) }),
+          el('span', { class: 'user-name' }, u.username,
+            u.source ? el('span', { class: 'user-badge', text: u.source.toUpperCase(),
+                                    title: 'Signs in through single sign-on' }) : null),
+          el('button', { class: 'ghost sm scope-btn', title: 'Namespace access',
+                         onclick: () => toggleScopes(u, editor) },
+            icon('layers', 13), scopeLabel(u)),
+          roleSelect(u),
+          el('button', { class: 'danger icon-only', title: `Delete ${u.username}`,
+                         'aria-label': `Delete ${u.username}`, onclick: () => del(u.username) },
+            icon('trash', 15)));
+        return el('div', { class: 'user-block' }, row, editor);
+      }));
     } catch (e) { toast(`load users failed: ${e.message}`, 'error'); }
+  }
+  function scopeLabel(u) {
+    const n = Object.keys(u.grants || {}).length;
+    if (!n) return 'All namespaces';
+    return u.restrict ? `Only ${n} pattern${n === 1 ? '' : 's'}` : `${n} grant${n === 1 ? '' : 's'}`;
+  }
+  function toggleScopes(u, editor) {
+    if (!editor.classList.contains('hidden')) { editor.classList.add('hidden'); return; }
+    const rows = el('div', { class: 'scope-rows' });
+    const addRow = (pattern = '', grole = 'operator') => {
+      const input = el('input', { type: 'text', value: pattern, placeholder: 'namespace or pattern, e.g. team-*',
+                                  spellcheck: 'false', 'aria-label': 'Namespace pattern' });
+      const sel = el('select', { 'aria-label': 'Role in matching namespaces' },
+        ...['viewer', 'operator'].map((r) => el('option', { value: r, text: cap(r), selected: r === grole || null })));
+      const line = el('div', { class: 'scope-row' }, input, sel,
+        el('button', { class: 'ghost icon-only', title: 'Remove', 'aria-label': 'Remove',
+                       onclick: () => line.remove() }, icon('close', 14)));
+      rows.append(line);
+    };
+    for (const [p, r] of Object.entries(u.grants || {})) addRow(p, r);
+    if (!rows.children.length) addRow();
+    const only = el('input', { type: 'checkbox', checked: u.restrict || null });
+    async function save() {
+      const grants = {};
+      for (const line of rows.querySelectorAll('.scope-row')) {
+        const p = line.querySelector('input').value.trim();
+        if (p) grants[p] = line.querySelector('select').value;
+      }
+      try {
+        await api(`/api/auth/users/${encodeURIComponent(u.username)}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ grants, restrict: only.checked }) });
+        toast(`namespace access for ${u.username} saved`, 'info');
+        load();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+    editor.replaceChildren(
+      el('div', { class: 'scope-help', text: 'A grant raises the role in matching namespaces '
+        + '(viewer or operator; * and ? work as wildcards). Admins are always cluster-wide.' }),
+      rows,
+      el('div', { class: 'scope-actions' },
+        el('button', { class: 'ghost sm', onclick: () => addRow() }, icon('plus', 13), 'Add namespace'),
+        el('label', { class: 'scope-only' }, only, 'Only these namespaces'),
+        el('span', { class: 'grow' }),
+        el('button', { class: 'sm', onclick: () => editor.classList.add('hidden') }, 'Cancel'),
+        el('button', { class: 'primary sm', onclick: save }, 'Save')));
+    editor.classList.remove('hidden');
+    rows.querySelector('input')?.focus();
   }
   function roleSelect(u) {
     const sel = el('select', {},
@@ -260,7 +342,7 @@ export async function openUsers() {
         el('label', { class: 'auth-field' }, el('span', { text: 'Role' }), nr.el),
         el('button', { class: 'primary', onclick: add }, icon('plus', 14), 'Add user'))),
     el('div', { class: 'set-foot', text: 'Users live in the tifera-auth Secret. '
-      + 'Anonymous viewing, the kubectl role and session length are set in Helm values.' }));
+      + 'Anonymous viewing, single sign-on, the kubectl role and session length are set in Helm values.' }));
   overlay.classList.remove('hidden');
   load();
 }
