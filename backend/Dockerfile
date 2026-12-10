@@ -8,7 +8,7 @@
 # against checksums committed here (from dl.k8s.io/.../kubectl.sha256). To
 # build another version pass KUBECTL_VERSION *and* both KUBECTL_SHA256_*
 # build-args; a version without matching checksums fails the build.
-FROM curlimages/curl:8.11.0@sha256:83a505ba2ba62f208ed6e410c268b7b9aa48f0f7b403c8108b9773b44199dbba AS kubectl
+FROM curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 AS kubectl
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.37.4
 ARG KUBECTL_SHA256_AMD64=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
