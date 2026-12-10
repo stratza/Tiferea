@@ -1,6 +1,6 @@
-// Pod detail panel: containers with live usage + usage-history charts,
-// requests/limits comparison, opt-in disk usage, events
-//, YAML view and restart quick action.
+// Pod detail page: header with status and actions, containers with live usage
+// and 60-minute charts, requests/limits comparison, events, opt-in disk usage
+// and the pod YAML.
 
 import { api, cpuToMillicores, el, fmtAge, fmtBytes, fmtCpu, memToBytes,
          qsClient, toast } from './util.js';
@@ -10,9 +10,11 @@ import { openTerminal } from './terminal.js';
 import { openFiles } from './files.js';
 import { openLogs } from './logsview.js';
 import { timeChart } from './chart.js';
+import { icon } from './icons.js';
+import { healthTone, statusText } from './pods.js';
 
 function usageCell(usage, requestQ, limitQ, fmt, toNumber) {
-  const cell = el('span');
+  const cell = el('div');
   if (usage === null || usage === undefined) {
     cell.textContent = '–';
     return cell;
@@ -25,10 +27,32 @@ function usageCell(usage, requestQ, limitQ, fmt, toNumber) {
   else if (req !== null && usage < req * 0.2) cls = 'usage-under';
   cell.append(
     el('span', { class: cls, text: fmt(usage) }),
-    el('span', { class: 'muted',
-                 text: ` / ${requestQ || '–'} / ${limitQ || '–'}` }));
-  cell.title = 'Usage / request / limit';
+    el('div', { class: 'pct', text: `req ${requestQ || '–'} · limit ${limitQ || '–'}` }));
+  cell.title = 'Usage, with the request and limit below';
   return cell;
+}
+
+// Delete a pod so its controller reschedules it. Shared by the pod page and Home.
+export async function restartPod(pod) {
+  const { namespace, name } = pod;
+  const q1 = `Restart pod ${namespace}/${name}? It is deleted and its controller reschedules it.`;
+  if (!window.confirm(q1)) return;
+  // Extra, explicit confirmation before killing our own console.
+  if (isSelfPod(namespace, name) && !window.confirm(
+      'This is the TifEra pod itself. Deleting it will TERMINATE YOUR CONSOLE '
+      + 'and every open session. Really proceed?')) return;
+  try {
+    await api(`/api/pods/${namespace}/${name}?${qsClient()}`, { method: 'DELETE' });
+    toast(`Pod ${name} deleted. Its controller will reschedule it.`, 'info');
+  } catch (e) {
+    toast(`Restart failed: ${e.message}`, 'error');
+  }
+}
+
+function card(title, body, { extra = null, cls = '' } = {}) {
+  return el('section', { class: `card ${cls}`, 'aria-label': title },
+    el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: title }), extra),
+    body);
 }
 
 export function openPod(pod) {
@@ -36,27 +60,35 @@ export function openPod(pod) {
   if (focusOrBlink(tabId)) return;
   const { namespace, name } = pod;
   const self = isSelfPod(namespace, name);
+  const op = canOperate();
 
-  const header = el('div', { class: 'pod-header' });
-  const containersBox = el('div');
-  const dfBox = el('div', { class: 'df-box' });
+  const header = el('div', { class: 'page-head' });
+  const containersBox = el('div', { class: 'table-wrap' });
+  const dfBox = el('div', { class: 'df-box muted',
+    text: 'Sample a container\'s filesystems with the disk button in its row.' });
   const eventsBox = el('div', { class: 'events-box' });
   const yamlBox = el('pre', { class: 'yaml-box hidden' });
   const sparks = new Map();  // container -> {cpu: chart, mem: chart, spec}
 
-  const root = el('div', { class: 'pod-root' }, header,
-    el('h3', { text: 'Containers' }), containersBox,
-    el('h3', { text: 'Disk usage (sampled via df, opt-in)' }), dfBox,
-    el('h3', { text: 'Events' }), eventsBox,
-    el('h3', { text: 'Pod YAML' }),
-    el('button', { text: 'Load YAML', onclick: async (e) => {
-      try {
-        yamlBox.textContent = await api(`/api/pods/${namespace}/${name}/yaml`);
-        yamlBox.classList.remove('hidden');
-        e.target.remove();
-      } catch (err) { toast(`YAML failed: ${err.message}`, 'error'); }
-    } }),
-    yamlBox);
+  const yamlBtn = el('button', { onclick: async () => {
+    try {
+      yamlBox.textContent = await api(`/api/pods/${namespace}/${name}/yaml`);
+      yamlBox.classList.remove('hidden');
+      yamlBtn.remove();
+    } catch (err) { toast(`YAML failed: ${err.message}`, 'error'); }
+  } }, icon('file', 14), 'Load YAML');
+
+  const root = el('div', { class: 'scroll-page' }, el('div', { class: 'page' },
+    header,
+    card('Containers', containersBox, { cls: 'flush' }),
+    el('div', { class: 'row2' },
+      card('Events', eventsBox, {
+        cls: 'wide',
+        extra: el('button', { class: 'card-link', onclick: () => loadEvents() }, 'Refresh'),
+      }),
+      op ? card('Disk usage', dfBox, { cls: 'narrow' }) : null),
+    // Pod YAML is operator-only on the server (it can carry env values).
+    op ? card('Pod YAML', el('div', {}, yamlBtn, yamlBox)) : null));
 
   function current() {
     return state.pods.get(pod.uid)
@@ -64,33 +96,25 @@ export function openPod(pod) {
       || null;
   }
 
-  async function restart() {
-    // Extra, explicit confirmation before killing our own console.
-    const q1 = `Restart pod ${namespace}/${name} (delete it and let its controller reschedule)?`;
-    if (!window.confirm(q1)) return;
-    if (self && !window.confirm(
-        'This is the TifEra pod itself - deleting it will TERMINATE YOUR CONSOLE '
-        + 'and every open session. Really proceed?')) return;
-    try {
-      await api(`/api/pods/${namespace}/${name}?${qsClient()}`, { method: 'DELETE' });
-      toast(`pod ${name} deleted - controller will reschedule it`, 'info');
-    } catch (e) {
-      toast(`restart failed: ${e.message}`, 'error');
-    }
-  }
-
   function renderHeader(p) {
+    const tone = p ? healthTone(p) : 'done';
     header.replaceChildren(
-      el('span', { class: 'pod-title', text: `${namespace}/${name}` }),
-      self ? el('span', { class: 'self-badge', text: 'this console' }) : null,
-      el('span', { class: `phase phase-${(p?.reason || p?.phase || 'Unknown').toLowerCase()}`,
-                   text: p ? (p.reason || p.phase) : 'deleted' }),
-      el('span', { class: 'muted', text: p ? ` node ${p.node} · age ${fmtAge(p.createdAt)} · ${p.restarts} restarts` : '' }),
-      canOperate() ? el('button', { text: '🔄 Restart pod', class: 'danger', onclick: restart }) : null,
-      canOperate() ? el('button', { text: '📚 Merged logs', onclick: () => {
-        const cp = current();
-        if (cp) openLogs(namespace, name, cp.containers.map((c) => c.name));
-      } }) : null);
+      el('div', {},
+        el('div', { class: 'eyebrow', text: `Pod · ${namespace}` }),
+        el('h1', { class: 'page-title mono', text: name }),
+        el('div', { class: 'page-sub' },
+          el('span', { class: `status-pill ${tone}`, text: p ? statusText(p) : 'Deleted' }),
+          self ? el('span', { class: 'self-badge', text: 'this console' }) : null,
+          p ? el('span', { text: `node ${p.node || '–'}` }) : null,
+          p ? el('span', { text: `age ${fmtAge(p.createdAt)}` }) : null,
+          p ? el('span', { text: `${p.restarts} restart${p.restarts === 1 ? '' : 's'}` }) : null)),
+      el('div', { class: 'page-actions' },
+        op ? el('button', { onclick: () => {
+          const cp = current();
+          if (cp) openLogs(namespace, name, cp.containers.map((c) => c.name));
+        } }, icon('logs', 15), 'Merged logs') : null,
+        op ? el('button', { class: 'danger', onclick: () => restartPod(current() || pod) },
+          icon('restart', 15), 'Restart pod') : null));
   }
 
   function destroySparks() {
@@ -98,8 +122,16 @@ export function openPod(pod) {
     sparks.clear();
   }
 
+  function rowAction(ico, title, fn) {
+    return el('button', { title, 'aria-label': title, onclick: fn }, icon(ico, 15));
+  }
+
   function renderContainers(p) {
-    if (!p) { containersBox.textContent = 'pod no longer exists'; return; }
+    if (!p) {
+      destroySparks();
+      containersBox.replaceChildren(el('div', { class: 'pad muted', text: 'This pod no longer exists.' }));
+      return;
+    }
     destroySparks();
     const rows = p.containers.map((c) => {
       const cpuChart = timeChart({ fmtY: fmtCpu, height: 44, compact: true });
@@ -107,25 +139,27 @@ export function openPod(pod) {
       sparks.set(c.name, { cpu: cpuChart, mem: memChart, spec: c });
       const usage = state.metrics.pods[`${namespace}/${name}/${c.name}`] || {};
       return el('tr', {},
-        el('td', {}, el('span', { class: `dot state-${c.state}` }), ` ${c.name}`),
-        el('td', { class: 'muted mono', text: c.image }),
-        el('td', { text: `${c.state}${c.ready ? '' : ' (not ready)'} · ${c.restarts}↻` }),
-        el('td', {}, usageCell(usage.cpu, c.requests?.cpu, c.limits?.cpu, fmtCpu, cpuToMillicores)),
-        el('td', {}, usageCell(usage.mem, c.requests?.memory, c.limits?.memory, fmtBytes, memToBytes)),
+        el('td', {}, el('span', { style: 'display:inline-flex;align-items:center;gap:8px' },
+          el('span', { class: `dot state-${c.state}` }), el('span', { style: 'font-weight:500', text: c.name }))),
+        el('td', { class: 'mono muted' }, el('div', { class: 'cell-trunc', title: c.image, text: c.image })),
+        el('td', {}, el('span', { class: 'nowrap', text: c.state }),
+          el('div', { class: 'pct', text: `${c.ready ? 'ready' : 'not ready'} · ${c.restarts} restart${c.restarts === 1 ? '' : 's'}` })),
+        el('td', { class: 'nowrap' }, usageCell(usage.cpu, c.requests?.cpu, c.limits?.cpu, fmtCpu, cpuToMillicores)),
+        el('td', { class: 'nowrap' }, usageCell(usage.mem, c.requests?.memory, c.limits?.memory, fmtBytes, memToBytes)),
         el('td', {}, el('div', { class: 'chart-pair compact' }, cpuChart.el, memChart.el)),
-        el('td', { class: 'fs-actions' }, ...(canOperate() ? [
-          el('button', { text: '⌨', title: 'Shell', onclick: () => openTerminal(namespace, name, c.name) }),
-          el('button', { text: '📜', title: 'Logs', onclick: () => openLogs(namespace, name, [c.name]) }),
-          el('button', { text: '⏮', title: 'Previous logs', onclick: () => openLogs(namespace, name, [c.name], { previous: true }) }),
-          el('button', { text: '📁', title: 'Files', onclick: () => openFiles(namespace, name, c.name) }),
-          el('button', { text: '💽', title: 'Disk usage', onclick: () => loadDf(c.name) }),
-        ] : [el('span', { class: 'muted', text: 'Read-only' })])));
+        el('td', {}, el('div', { class: 'fs-actions' }, ...(op ? [
+          rowAction('terminal', `Shell in ${c.name}`, () => openTerminal(namespace, name, c.name)),
+          rowAction('logs', `Logs of ${c.name}`, () => openLogs(namespace, name, [c.name])),
+          rowAction('history', 'Logs of the previous instance', () => openLogs(namespace, name, [c.name], { previous: true })),
+          rowAction('folder', `Files in ${c.name}`, () => openFiles(namespace, name, c.name)),
+          rowAction('disk', 'Sample disk usage', () => loadDf(c.name)),
+        ] : [el('span', { class: 'muted', text: 'Read-only' })]))));
     });
     containersBox.replaceChildren(el('table', { class: 'fs-table' },
       el('thead', {}, el('tr', {},
         el('th', { text: 'Container' }), el('th', { text: 'Image' }),
         el('th', { text: 'State' }), el('th', { text: 'CPU' }),
-        el('th', { text: 'Memory' }), el('th', { text: 'Last 60 min (CPU, mem)' }),
+        el('th', { text: 'Memory' }), el('th', { text: 'Last 60 min (CPU, memory)' }),
         el('th', { text: '' }))),
       el('tbody', {}, ...rows)));
     drawSparks();
@@ -136,7 +170,7 @@ export function openPod(pod) {
     for (const [cname, s] of sparks) {
       try {
         const r = await api(`/api/metrics/history?target=${encodeURIComponent(`${namespace}/${name}/${cname}`)}`);
-        if (!sparks.has(cname) || sparks.get(cname) !== s) continue;  // panel re-rendered meanwhile
+        if (!sparks.has(cname) || sparks.get(cname) !== s) continue;  // re-rendered meanwhile
         s.cpu.set(r.samples.map((x) => [x[0], x[1]]),
           [ref(cpuToMillicores(s.spec.requests?.cpu), 'request', 'warn'),
            ref(cpuToMillicores(s.spec.limits?.cpu), 'limit', 'bad')].filter(Boolean));
@@ -148,19 +182,22 @@ export function openPod(pod) {
   }
 
   async function loadDf(cname) {
-    dfBox.textContent = `sampling df in ${cname}…`;
+    dfBox.classList.add('muted');
+    dfBox.textContent = `Sampling df in ${cname}…`;
     try {
       const r = await api(`/api/fs/${namespace}/${name}/${cname}/df`);
-      dfBox.replaceChildren(el('table', { class: 'fs-table' },
-        el('thead', {}, el('tr', {},
-          el('th', { text: 'Filesystem' }), el('th', { text: 'Mount' }),
-          el('th', { text: 'Used' }), el('th', { text: 'Size' }), el('th', { text: '%' }))),
-        el('tbody', {}, ...r.filesystems.map((f) => el('tr', {},
-          el('td', { class: 'mono', text: f.filesystem }),
-          el('td', { class: 'mono', text: f.mount }),
-          el('td', { text: fmtBytes(f.usedKb * 1024) }),
-          el('td', { text: fmtBytes(f.sizeKb * 1024) }),
-          el('td', { text: f.sizeKb ? `${Math.round(100 * f.usedKb / f.sizeKb)}%` : '–' }))))));
+      dfBox.classList.remove('muted');
+      dfBox.replaceChildren(
+        el('div', { class: 'card-meta', style: 'margin-bottom:6px', text: `Container ${cname}` }),
+        el('table', { class: 'fs-table' },
+          el('thead', {}, el('tr', {},
+            el('th', { text: 'Mount' }), el('th', { text: 'Used' }),
+            el('th', { text: 'Size' }), el('th', { text: '%' }))),
+          el('tbody', {}, ...r.filesystems.map((f) => el('tr', { title: f.filesystem },
+            el('td', { class: 'mono', text: f.mount }),
+            el('td', { text: fmtBytes(f.usedKb * 1024) }),
+            el('td', { text: fmtBytes(f.sizeKb * 1024) }),
+            el('td', { text: f.sizeKb ? `${Math.round(100 * f.usedKb / f.sizeKb)}%` : '–' }))))));
     } catch (e) {
       dfBox.textContent = `df failed: ${e.message}`;
     }
@@ -169,15 +206,16 @@ export function openPod(pod) {
   async function loadEvents() {
     try {
       const r = await api(`/api/events?namespace=${namespace}&name=${name}`);
-      eventsBox.replaceChildren(
-        el('button', { text: '🔄 Refresh events', onclick: loadEvents }),
-        ...r.events.slice(0, 50).map((ev) => el('div', {
-          class: `event-line ${ev.type === 'Warning' ? 'lvl-warn' : ''}`,
-          text: `${ev.time ? new Date(ev.time).toLocaleTimeString() : ''} [${ev.type}] ${ev.reason}: ${ev.message} (×${ev.count})`,
-        })));
-      if (r.events.length === 0) eventsBox.append(el('div', { class: 'muted', text: 'no events' }));
+      eventsBox.replaceChildren(...r.events.slice(0, 50).map((ev) => el('div', {
+        class: `event-line ${ev.type === 'Warning' ? 'lvl-warn' : ''}`, title: `[${ev.type}]`,
+      },
+      el('span', { class: 'ev-time', text: ev.time ? new Date(ev.time).toLocaleTimeString() : '' }),
+      el('span', { class: 'ev-reason', text: ev.reason }),
+      el('span', { class: 'ev-msg', text: ev.message }),
+      el('span', { class: 'ev-count', text: `×${ev.count}` }))));
+      if (r.events.length === 0) eventsBox.append(el('div', { class: 'muted', text: 'No events.' }));
     } catch (e) {
-      eventsBox.textContent = `events failed: ${e.message}`;
+      eventsBox.textContent = `Events failed: ${e.message}`;
     }
   }
 
@@ -189,7 +227,7 @@ export function openPod(pod) {
   on('pods', onPods);
   on('metrics', onMetrics);
 
-  addTab({ id: tabId, title: `📦 ${name}`, kind: 'pod', el: root,
+  addTab({ id: tabId, title: name, icon: 'box', kind: 'pod', el: root,
            restore: { kind: 'pod', ns: namespace, name },
            onClose: () => { off('pods', onPods); off('metrics', onMetrics); destroySparks(); } });
   rerender();

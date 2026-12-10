@@ -5,6 +5,7 @@
 import { api, client, el, fmtBytes, qsClient, sessionLabel, toast } from './util.js';
 import { off, on } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
+import { icon } from './icons.js';
 
 const CHUNK = 8 * 1024 * 1024;   // upload slice size
 
@@ -50,7 +51,7 @@ export function openFiles(namespace, pod, container, startPath = '/') {
   const progress = el('div', { class: 'progress hidden' });
   const editorHost = el('div', { class: 'editor-overlay hidden' });
 
-  const bookmarkSel = el('select', { class: 'bookmark-select' });
+  const bookmarkSel = el('select', { class: 'bookmark-select', title: 'Bookmarked paths' });
   function bookmarks() {
     try { return JSON.parse(localStorage.getItem(bookmarkKey) || '[]'); }
     catch { return []; }
@@ -66,33 +67,38 @@ export function openFiles(namespace, pod, container, startPath = '/') {
   });
 
   const fileInput = el('input', { type: 'file', multiple: true, class: 'hidden' });
+  // Its href follows the current folder (set in load()).
+  const dirLink = el('a', { class: 'button', title: 'Download this folder as tar.gz' },
+    icon('download', 14), 'Folder');
   fileInput.addEventListener('change', () => uploadFiles(fileInput.files));
 
+  const iconBtn = (ico, title, onclick) =>
+    el('button', { class: 'icon-only', title, 'aria-label': title, onclick }, icon(ico, 15));
   const toolbar = el('div', { class: 'fs-toolbar' },
-    el('span', { class: 'target-label', text: target }),
-    el('button', { text: '⬆ Up', onclick: () => load(parentOf(path)) }),
-    el('button', { text: '🔄', title: 'Refresh', onclick: () => load(path) }),
+    el('span', { class: 'target-label', text: target, title: target }),
+    iconBtn('arrowUp', 'Up one folder', () => load(parentOf(path))),
+    iconBtn('refresh', 'Refresh', () => load(path)),
     pathInput,
-    el('button', { text: '⭐', title: 'Bookmark this path', onclick: () => {
+    el('button', { class: 'icon-only', title: 'Bookmark this path', 'aria-label': 'Bookmark this path', onclick: () => {
       const b = bookmarks();
       if (!b.includes(path)) { b.push(path); localStorage.setItem(bookmarkKey, JSON.stringify(b)); }
       renderBookmarks();
       toast(`bookmarked ${path}`, 'info', 2000);
-    } }),
+    } }, icon('star', 15)),
     bookmarkSel,
-    el('button', { text: '📂 New dir', title: 'Create a directory here', onclick: async () => {
-      const name = window.prompt('New directory name:');
+    el('span', { class: 'toolbar-sep' }),
+    el('button', { title: 'Create a folder here', onclick: async () => {
+      const name = window.prompt('New folder name:');
       if (!name) return;
       await op({ op: 'mkdir', path: joinPath(path, name) });
-    } }),
-    el('button', { text: '📤 Upload', onclick: () => fileInput.click() }),
-    el('a', { text: '⬇ Dir', title: 'Download this directory as tar.gz', class: 'button',
-              href: `${base}/download?path=${encodeURIComponent(path)}&dir=1&${qsClient()}` }),
+    } }, icon('folderPlus', 14), 'New folder'),
+    el('button', { onclick: () => fileInput.click() }, icon('upload', 14), 'Upload'),
+    dirLink,
     fileInput);
 
   const table = el('table', { class: 'fs-table' },
     el('thead', {}, el('tr', {},
-      el('th', { text: 'Name' }), el('th', { text: 'Size' }),
+      el('th', { text: 'Name', style: 'width:40%' }), el('th', { text: 'Size' }),
       el('th', { text: 'Perms' }), el('th', { text: 'Owner' }),
       el('th', { text: 'Modified' }), el('th', { text: '' }))),
     tbody);
@@ -161,31 +167,32 @@ export function openFiles(namespace, pod, container, startPath = '/') {
   function row(entry) {
     const full = joinPath(path, entry.name);
     const nameCell = el('td', { class: `fs-name ${entry.type}` },
+      icon(entry.type === 'dir' ? 'folder' : entry.type === 'link' ? 'link' : 'file', 15),
       entry.name,
       entry.linkTarget ? el('span', { class: 'muted', text: ` → ${entry.linkTarget}` }) : null);
+    const act = (ico, title, onclick, cls = '') =>
+      el('button', { class: cls, title, 'aria-label': `${title} ${entry.name}`, onclick }, icon(ico, 15));
     const actions = el('td', { class: 'fs-actions' },
       entry.type !== 'dir'
-        ? el('a', { text: '⬇', title: 'Download', class: 'button',
-                    href: `${base}/download?path=${encodeURIComponent(full)}&${qsClient()}` })
-        : el('a', { text: '⬇', title: 'Download as tar.gz', class: 'button',
-                    href: `${base}/download?path=${encodeURIComponent(full)}&dir=1&${qsClient()}` }),
-      entry.type === 'file'
-        ? el('button', { text: '👁', title: 'View', onclick: () => openViewer(full) }) : null,
-      entry.type === 'file'
-        ? el('button', { text: '✏', title: 'Edit', onclick: () => openEditor(full) }) : null,
-      el('button', { text: '🏷', title: 'Rename', onclick: () => {
+        ? el('a', { title: 'Download', class: 'button', 'aria-label': `Download ${entry.name}`,
+                    href: `${base}/download?path=${encodeURIComponent(full)}&${qsClient()}` }, icon('download', 15))
+        : el('a', { title: 'Download as tar.gz', class: 'button', 'aria-label': `Download ${entry.name} as tar.gz`,
+                    href: `${base}/download?path=${encodeURIComponent(full)}&dir=1&${qsClient()}` }, icon('download', 15)),
+      entry.type === 'file' ? act('eye', 'View', () => openViewer(full)) : null,
+      entry.type === 'file' ? act('edit', 'Edit', () => openEditor(full)) : null,
+      act('tag', 'Rename', () => {
         const to = window.prompt(`Rename ${entry.name} to (full path):`, full);
         if (to && to !== full) op({ op: 'rename', path: full, to });
-      } }),
-      el('button', { text: '🔐', title: 'Chmod', onclick: () => {
+      }),
+      act('lock', 'Change permissions of', () => {
         const mode = window.prompt(`Chmod ${entry.name} (e.g. 644, u+x):`, '');
         if (mode) op({ op: 'chmod', path: full, mode });
-      } }),
-      el('button', { text: '🗑', title: 'Delete', class: 'danger', onclick: () => {
+      }),
+      act('trash', 'Delete', () => {
         if (window.confirm(`delete ${full}${entry.type === 'dir' ? ' (recursively)' : ''}?`)) {
           op({ op: 'delete', path: full });
         }
-      } }));
+      }, 'danger'));
     const tr = el('tr', {},
       nameCell,
       el('td', { text: entry.type === 'dir' ? '–' : fmtBytes(entry.size) }),
@@ -207,6 +214,7 @@ export function openFiles(namespace, pod, container, startPath = '/') {
       const r = await api(`${base}/list?path=${encodeURIComponent(p)}`);
       path = p;
       pathInput.value = p;
+      dirLink.href = `${base}/download?path=${encodeURIComponent(p)}&dir=1&${qsClient()}`;
       renderCrumbs();
       const entries = r.entries.sort((a, b) =>
         (a.type === 'dir' ? 0 : 1) - (b.type === 'dir' ? 0 : 1) || a.name.localeCompare(b.name));
@@ -250,9 +258,11 @@ export function openFiles(namespace, pod, container, startPath = '/') {
       const r = await api(`${base}/file?path=${encodeURIComponent(p)}`);
       editorHost.replaceChildren(
         el('div', { class: 'editor-bar' },
-          el('span', { class: 'target-label', text: `${p} (read-only)` }),
-          el('button', { text: '✏ Edit', onclick: () => openEditor(p) }),
-          el('button', { text: 'Close', onclick: closeOverlay })),
+          el('span', { class: 'target-label', text: p }),
+          el('span', { class: 'toolbar-note', text: 'read-only' }),
+          el('span', { class: 'grow' }),
+          el('button', { onclick: () => openEditor(p) }, icon('edit', 14), 'Edit'),
+          el('button', { class: 'ghost', onclick: closeOverlay }, 'Close')),
         highlight(r.text));
       editorHost.classList.remove('hidden');
     } catch (e) {
@@ -306,8 +316,9 @@ export function openFiles(namespace, pod, container, startPath = '/') {
     editorHost.replaceChildren(
       el('div', { class: 'editor-bar' },
         el('span', { class: 'target-label', text: p }),
-        el('button', { text: '💾 Save', onclick: () => save(false) }),
-        el('button', { text: 'Close', onclick: closeOverlay })),
+        el('span', { class: 'grow' }),
+        el('button', { class: 'ghost', onclick: closeOverlay }, 'Close'),
+        el('button', { class: 'primary', onclick: () => save(false) }, icon('save', 14), 'Save')),
       warn, area);
     editorHost.classList.remove('hidden');
     area.focus();
@@ -322,7 +333,8 @@ export function openFiles(namespace, pod, container, startPath = '/') {
 
   addTab({
     id: tabId,
-    title: `📁 ${container}`,
+    title: `${container} files`,
+    icon: 'folder',
     kind: 'files',
     el: root,
     restore: { kind: 'files', ns: namespace, pod, ctr: container },

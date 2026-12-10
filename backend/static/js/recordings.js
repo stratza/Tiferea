@@ -2,8 +2,9 @@
 // in an xterm terminal with play/pause/seek/speed controls.
 
 import { $, api, el, fmtBytes, fmtTime, toast } from './util.js';
-import { addTab, findTab, focusOrBlink } from './tabs.js';
-import { termTheme } from './terminal.js';
+import { addTab, focusOrBlink } from './tabs.js';
+import { TERM_FONT, termTheme } from './terminal.js';
+import { icon } from './icons.js';
 
 const TAB_ID = 'recordings';
 
@@ -13,8 +14,9 @@ export function openRecordings() {
   const player = el('div', { class: 'rec-player' });
   const root = el('div', { class: 'tools-root' },
     el('div', { class: 'term-toolbar' },
-      el('span', { class: 'target-label', text: 'Session recordings' }),
-      el('button', { text: '🔄 Refresh', onclick: load })),
+      el('span', { class: 'toolbar-title', text: 'Session recordings' }),
+      el('span', { class: 'grow' }),
+      el('button', { onclick: load }, icon('refresh', 14), 'Refresh')),
     el('div', { class: 'rec-split' }, list, player));
 
   async function load() {
@@ -24,8 +26,8 @@ export function openRecordings() {
     if (!data.recordings.length) {
       list.replaceChildren(el('div', { class: 'muted pad', text:
         data.recordingEnabled
-          ? 'no recordings yet - open a shell to record one.'
-          : 'recording is disabled. Set TIFERA_RECORD_SESSIONS=1 (or Helm '
+          ? 'No recordings yet. Open a shell to record one.'
+          : 'Recording is off. Set TIFERA_RECORD_SESSIONS=1 (or Helm '
             + 'config.recordSessions=true) to capture sessions.' }));
       return;
     }
@@ -34,25 +36,25 @@ export function openRecordings() {
         el('div', { class: 'rec-title', text: r.title || r.name }),
         el('div', { class: 'rec-meta muted',
                     text: `${r.timestamp ? fmtTime(r.timestamp) : ''} · ${fmtBytes(r.size)}` })),
-      el('button', { class: 'danger rec-del', title: 'Delete', onclick: async (e) => {
+      el('button', { class: 'rec-del', title: `Delete ${r.name}`, 'aria-label': `Delete ${r.name}`, onclick: async (e) => {
         e.stopPropagation();
         if (!window.confirm(`delete recording ${r.name}?`)) return;
         try { await api(`/api/recordings/${encodeURIComponent(r.name)}`, { method: 'DELETE' }); load(); }
         catch (err) { toast(`delete failed: ${err.message}`, 'error'); }
-      } }, '🗑'))));
+      } }, icon('trash', 15)))));
   }
 
   let current = null;   // active player controller
   async function play(rec) {
     current?.stop();
-    player.replaceChildren(el('div', { class: 'muted pad', text: `loading ${rec.name}…` }));
+    player.replaceChildren(el('div', { class: 'muted pad', text: `Loading ${rec.name}…` }));
     let text;
     try { text = await api(`/api/recordings/${encodeURIComponent(rec.name)}`); }
     catch (e) { toast(`cannot load recording: ${e.message}`, 'error'); return; }
     current = buildPlayer(rec, text, player);
   }
 
-  addTab({ id: TAB_ID, title: '🎬 Recordings', kind: 'tools', el: root,
+  addTab({ id: TAB_ID, title: 'Recordings', icon: 'record', kind: 'tools', el: root,
            restore: { kind: 'recordings' },
            onClose: () => current?.stop() });
   load();
@@ -75,7 +77,7 @@ function buildPlayer(rec, text, host) {
 
   const term = new Terminal({
     rows: header.height || 24, cols: header.width || 80, scrollback: 5000,
-    fontFamily: '"Cascadia Mono", Consolas, monospace', fontSize: 13,
+    fontFamily: TERM_FONT, fontSize: 13,
     theme: termTheme(), disableStdin: true, convertEol: false,
   });
   const fit = new FitAddon.FitAddon();
@@ -90,7 +92,13 @@ function buildPlayer(rec, text, host) {
 
   const timeLabel = el('span', { class: 'muted', text: `0:00 / ${fmt(duration)}` });
   const bar = el('div', { class: 'rec-bar' }, el('div', { class: 'rec-bar-fill' }));
-  const playBtn = el('button', { onclick: toggle }, '▶ Play');
+  const playLabel = el('span', { text: 'Play' });
+  const playIcon = el('span', { style: 'display:contents' }, icon('play', 13));
+  const playBtn = el('button', { onclick: toggle }, playIcon, playLabel);
+  const setPlayUi = (on) => {
+    playIcon.replaceChildren(icon(on ? 'pause' : 'play', 13));
+    playLabel.textContent = on ? 'Pause' : 'Play';
+  };
   const speedBtn = el('button', { title: 'Playback speed', onclick: () => {
     speed = speed >= 4 ? 1 : speed * 2;
     speedBtn.textContent = `${speed}x`;
@@ -101,7 +109,7 @@ function buildPlayer(rec, text, host) {
   host.replaceChildren(
     el('div', { class: 'rec-controls' },
       playBtn,
-      el('button', { title: 'Restart', onclick: () => seek(0) }, '⏮ Restart'),
+      el('button', { title: 'Back to the start', onclick: () => seek(0) }, icon('skipBack', 13), 'Restart'),
       speedBtn, timeLabel, bar,
       el('span', { class: 'rec-title muted', text: rec.title || rec.name })),
     termHost);
@@ -155,12 +163,12 @@ function buildPlayer(rec, text, host) {
 
   function start() {
     if (idx >= events.length) { renderUpTo(0); }
-    playing = true; playBtn.textContent = '⏸ Pause';
+    playing = true; setPlayUi(true);
     baseWall = performance.now(); baseCast = idx ? events[idx - 1][0] : 0;
     raf = requestAnimationFrame(loop);
   }
   function pause() {
-    playing = false; playBtn.textContent = '▶ Play';
+    playing = false; setPlayUi(false);
     if (raf) cancelAnimationFrame(raf);
   }
   function toggle() { playing ? pause() : start(); }

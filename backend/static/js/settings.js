@@ -2,12 +2,15 @@
 // and identity. All client-side, stored in localStorage.
 
 import { $, client, el } from './util.js';
+import { state } from './state.js';
+import { icon } from './icons.js';
 import { refreshThemes, setTermFontSize } from './terminal.js';
 import { persistEnabled, setPersist } from './workspace.js';
 
 function applyTheme(t) {
   document.body.dataset.theme = t;
   localStorage.setItem('tifera.theme', t);
+  $('#theme-btn')?.replaceChildren(icon(t === 'dark' ? 'sun' : 'moon', 17));
   refreshThemes();
   render();
 }
@@ -30,7 +33,7 @@ function render() {
   box.replaceChildren(
     el('div', { class: 'set-head' },
       el('span', { text: 'Settings' }),
-      el('button', { class: 'set-close', title: 'Close', onclick: close }, '×')),
+      el('button', { class: 'set-close', title: 'Close', 'aria-label': 'Close', onclick: close }, icon('close', 16))),
 
     el('div', { class: 'set-section' },
       el('h4', { text: 'Appearance' }),
@@ -41,7 +44,7 @@ function render() {
       row('Font size',
         el('input', { type: 'number', min: '8', max: '28', value: String(fontSize), class: 'set-num',
                       onchange: (e) => setTermFontSize(parseInt(e.target.value, 10) || 14) }),
-        el('span', { class: 'muted', text: 'px · applies to open terminals' }))),
+        el('span', { class: 'muted', text: 'px, applies to open terminals' }))),
 
     el('div', { class: 'set-section' },
       el('h4', { text: 'Workspace' }),
@@ -49,14 +52,23 @@ function render() {
         toggle(persistEnabled(), (on) => { setPersist(on); }),
         el('span', { class: 'muted', text: 'reopens the same views next visit' }))),
 
-    el('div', { class: 'set-foot muted', text: `Client id ${client.id}` }),
+    el('div', { class: 'set-foot', text: [
+      state.identity.version ? `TifEra v${state.identity.version}` : 'TifEra',
+      state.identity.pod ? `console pod ${state.identity.namespace}/${state.identity.pod}` : null,
+      `browser id ${client.id}`,
+    ].filter(Boolean).join(' · ') }),
   );
 }
 
 function toggle(on, onChange) {
-  const box = el('input', { type: 'checkbox', class: 'set-toggle', checked: on || null });
-  box.addEventListener('change', () => onChange(box.checked));
-  return el('label', { class: 'set-toggle-wrap' }, box);
+  const btn = el('button', { class: 'inv-toggle', 'aria-pressed': String(!!on),
+    onclick: () => {
+      const next = btn.getAttribute('aria-pressed') !== 'true';
+      btn.setAttribute('aria-pressed', String(next));
+      btn.lastChild.textContent = next ? 'On' : 'Off';
+      onChange(next);
+    } }, el('span', { class: 'switch' }), el('span', { text: on ? 'On' : 'Off' }));
+  return btn;
 }
 
 export function openSettings() {

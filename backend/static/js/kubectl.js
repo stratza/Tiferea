@@ -5,7 +5,8 @@
 import { el, qsClient, toast, wsUrl } from './util.js';
 import { state } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
-import { termTheme } from './terminal.js';
+import { TERM_FONT, termTheme, whenTermFontReady } from './terminal.js';
+import { icon } from './icons.js';
 
 export function openKubectl() {
   const tabId = 'kubectl';
@@ -15,12 +16,13 @@ export function openKubectl() {
   let fontSize = parseInt(localStorage.getItem(fontKey) || '14', 10);
 
   const banner = el('div', { class: 'term-banner' },
-    'kubectl console - runs as TifEra\'s ServiceAccount, bounded by its RBAC '
-    + '(not cluster-admin, but it can read every Secret that account can). Try: ',
+    icon('shield', 15),
+    el('span', { text: 'This console runs as TifEra\'s ServiceAccount and is bounded by its RBAC. '
+      + 'It is not cluster-admin, but it can read every Secret that account can. Try ' }),
     el('code', { text: 'kubectl get pods -A' }));
 
   const searchInput = el('input', {
-    class: 'term-search', placeholder: 'Search (Enter / Shift+Enter)',
+    class: 'term-search', placeholder: 'Find in output', title: 'Enter finds the next match, Shift+Enter the previous',
     onkeydown: (e) => {
       if (e.key !== 'Enter') return;
       if (e.shiftKey) search.findPrevious(searchInput.value);
@@ -28,20 +30,25 @@ export function openKubectl() {
     },
   });
   const toolbar = el('div', { class: 'term-toolbar' },
-    el('span', { class: 'target-label', text: 'Kubectl' }),
-    el('span', { class: 'muted', text: 'In-cluster' }),
+    el('span', { class: 'toolbar-title', text: 'kubectl' }),
+    el('span', { class: 'term-shell', text: 'in-cluster console' }),
+    el('span', { class: 'grow' }),
     searchInput,
-    el('button', { text: 'A−', title: 'Smaller font', onclick: () => setFont(fontSize - 1) }),
-    el('button', { text: 'A+', title: 'Larger font', onclick: () => setFont(fontSize + 1) }),
-    el('button', { text: 'Restart', title: 'Restart the console shell',
-                   onclick: () => { deliberate = true; try { ws?.close(); } catch { /* */ } reconnect(); } }));
+    el('button', { class: 'icon-only', title: 'Smaller font', 'aria-label': 'Smaller font',
+                   onclick: () => setFont(fontSize - 1) }, icon('textSmaller', 15)),
+    el('button', { class: 'icon-only', title: 'Larger font', 'aria-label': 'Larger font',
+                   onclick: () => setFont(fontSize + 1) }, icon('textLarger', 15)),
+    el('span', { class: 'toolbar-sep' }),
+    el('button', { title: 'Restart the console shell',
+                   onclick: () => { deliberate = true; try { ws?.close(); } catch { /* */ } reconnect(); } },
+      icon('restart', 14), 'Restart'));
 
   const termHost = el('div', { class: 'term-host' });
   const root = el('div', { class: 'term-root' }, toolbar, banner, termHost);
 
   const term = new Terminal({
     scrollback: 10000, fontSize,
-    fontFamily: '"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+    fontFamily: TERM_FONT,
     theme: termTheme(), cursorBlink: true, allowProposedApi: true,
   });
   const fit = new FitAddon.FitAddon();
@@ -97,7 +104,7 @@ export function openKubectl() {
   });
 
   addTab({
-    id: tabId, title: '⎈ kubectl', kind: 'terminal', el: root,
+    id: tabId, title: 'kubectl', icon: 'code', kind: 'terminal', el: root,
     restore: { kind: 'kubectl' },
     onShow: () => { fit.fit(); term.focus(); },
     onClose: () => {
@@ -111,6 +118,7 @@ export function openKubectl() {
 
   term.open(termHost);
   fit.fit();
+  whenTermFontReady(term, fit);
   resizeObserver.observe(termHost);
   connect();
   term.focus();

@@ -11,6 +11,7 @@ import { podByName } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { openPod } from './podpanel.js';
 import { openDescribe } from './describe.js';
+import { icon } from './icons.js';
 
 const TAB_ID = 'topology';
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -35,25 +36,27 @@ export function openTopology() {
   let resetView = null;    // assigned by drawGraph(); re-fits the view
 
   const nsSel = el('select', { title: 'Namespace (empty = overview)' });
-  const searchInput = el('input', { class: 'log-filter', placeholder: 'Search…',
+  const searchInput = el('input', { class: 'log-filter', placeholder: 'Search services and workloads',
     oninput: () => { query = searchInput.value.trim().toLowerCase(); renderLevel(); } });
   const problemsBtn = el('button', { title: 'Show only unhealthy things and their neighbors',
     onclick: () => { problemsOnly = !problemsOnly; problemsBtn.classList.toggle('active', problemsOnly); renderLevel(); } },
-    '⚠ Only problems');
+    icon('warning', 14), 'Only problems');
   const mountsBox = el('input', { type: 'checkbox', title: 'Show ConfigMap/Secret mounts' });
   const focusChip = el('span', { class: 'focus-chip hidden' });
-  const status = el('span', { class: 'muted' });
-  const hint = el('span', { class: 'muted' });
+  const status = el('span', { class: 'toolbar-note' });
+  const hint = el('span', { class: 'toolbar-note' });
   const host = el('div', { class: 'topo-host' });
 
   const toolbar = el('div', { class: 'term-toolbar' },
-    el('span', { class: 'target-label', text: 'Topology' }), nsSel,
+    el('span', { class: 'toolbar-title', text: 'Topology' }), nsSel,
     searchInput, problemsBtn,
     el('label', { title: 'Show ConfigMap/Secret mounts' }, mountsBox, 'Mounts'),
-    el('button', { text: '🔄 Refresh', onclick: refresh }),
-    el('button', { text: '⤢ Fit', title: 'Fit graph to view (or double-click the map)',
-                   onclick: () => resetView?.() }),
-    focusChip, status, hint);
+    focusChip, status,
+    el('span', { class: 'grow' }),
+    hint,
+    el('button', { class: 'icon-only', title: 'Fit the graph to the view (or double-click the map)',
+                   'aria-label': 'Fit the graph to the view', onclick: () => resetView?.() }, icon('fit', 15)),
+    el('button', { onclick: refresh }, icon('refresh', 14), 'Refresh'));
   const root = el('div', { class: 'topo-root' }, toolbar, host);
 
   nsSel.addEventListener('change', () => { focusId = null; refresh(); });
@@ -232,9 +235,9 @@ export function openTopology() {
     hint.textContent = 'Click a node to focus · drag to pan · wheel to zoom';
     if (focusId) {
       const f = graphData.nodes.find((n) => n.id === focusId);
-      focusChip.replaceChildren(`⌖ ${f ? f.name : focusId}`,
-        el('button', { class: 'focus-chip-x', title: 'Clear focus',
-                       onclick: () => { focusId = null; renderGraph(); } }, '×'));
+      focusChip.replaceChildren(icon('target', 13), f ? f.name : focusId,
+        el('button', { class: 'focus-chip-x', title: 'Clear focus', 'aria-label': 'Clear focus',
+                       onclick: () => { focusId = null; renderGraph(); } }, icon('close', 12)));
       focusChip.classList.remove('hidden');
     } else {
       focusChip.classList.add('hidden');
@@ -421,7 +424,7 @@ export function openTopology() {
 
   function renderGraph() { drawGraph(); }
 
-  addTab({ id: TAB_ID, title: '🕸 Topology', kind: 'topology', el: root,
+  addTab({ id: TAB_ID, title: 'Topology', icon: 'topology', kind: 'topology', el: root,
            restore: { kind: 'topology' } });
   refresh();
 }

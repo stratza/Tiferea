@@ -21,7 +21,7 @@
 
 ## ⚡ Overview
 
-**TifEra** is a browser-based, terminal-first operations console for Kubernetes - "MobaXterm for K8s". It runs as a single pod *inside* the cluster and drives everything through the Kubernetes API with the pod's own ServiceAccount: no agents, no kubeconfig, no client CLI. Built with FastAPI + dependency-free vanilla JS and vendored xterm.js.
+**TifEra** is a browser-based, terminal-first operations console for Kubernetes - "MobaXterm for K8s". It runs as a single pod *inside* the cluster and drives everything through the Kubernetes API with the pod's own ServiceAccount: no agents, no kubeconfig, no client CLI. Built with FastAPI + dependency-free vanilla JS, with xterm.js and the Geist fonts vendored.
 
 Two invariants define it:
 
@@ -48,7 +48,7 @@ Two invariants define it:
 | 🔐 | **Auth** | First-run admin in a k8s Secret, scrypt passwords, HMAC sessions, roles enforced server-side |
 | 🧾 | **Accountability** | Action log (JSONL export) + optional session recording with in-browser playback |
 | 🛠 | **Tools** | Pod restart, bulk actions, YAML edit & apply (Secrets masked), events, snippets, broadcast input |
-| ⚙️ | **Settings** | Theme, font size, workspace persistence, resizable sidebar |
+| ⚙️ | **Settings** | Dark and light themes, font size, workspace persistence, resizable and hideable inventory |
 
 ---
 
@@ -107,7 +107,7 @@ Helm exposes these via `values.yaml` (`config.*`, `persistence.*`, `rbac.*`, `ne
 <details>
 <summary><b>🛰️ Air-gapped install</b></summary>
 
-At runtime TifEra pulls nothing (kubectl + xterm.js are baked in); only the build and image distribution need internet.
+At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in); only the build and image distribution need internet.
 
 1. **Build** on a connected machine: `docker build -t tifera:0.3.5 backend` (kubectl is pinned and checksum-verified; for another version pass `KUBECTL_VERSION` plus `KUBECTL_SHA256_AMD64`/`KUBECTL_SHA256_ARM64`; `docker buildx --platform ...` for other arches).
 2. **Move it in** - push to an internal registry, or `docker save … | ` copy `| sudo k3s ctr images import …` (or `kind load image-archive`).
@@ -123,7 +123,7 @@ backend/tifera/   Python 3.12 backend (FastAPI + official kubernetes client)
                   auth · terminal · kubeshell · fsops · inventory · metrics ·
                   topology · resources · recordings · logs · presence ·
                   actionlog · snippets · debug · incluster · app
-backend/static/   frontend: dependency-free ES modules + vendored xterm.js
+backend/static/   frontend: dependency-free ES modules + vendored xterm.js and Geist fonts
 backend/tests/    unit tests incl. the outside-cluster refusal test
 deploy/           single-file manifest + Helm chart
 ```

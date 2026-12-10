@@ -1,7 +1,7 @@
 // TifEra console bootstrap. Authentication runs first; the rest of the app is
 // wired only after a session exists (boot), and gated by role.
 
-import { $, el, setClientName, toast } from './util.js';
+import { $, setClientName, toast } from './util.js';
 import { canKubectl, canOperate, connect, isMine, isViewer, on, state } from './state.js';
 import * as tree from './tree.js';
 import { broadcastLine, refreshThemes } from './terminal.js';
@@ -15,12 +15,24 @@ import { initPalette, openPalette } from './palette.js';
 import { initSettings, openSettings } from './settings.js';
 import { initWorkspace, restoreWorkspace } from './workspace.js';
 import { initAuth, userMenu } from './auth.js';
+import { currentView, onViewChange, showHome } from './tabs.js';
+import { icon, logoMark } from './icons.js';
+import { isIssue } from './pods.js';
 
-// -- theme (works on the login screen too) -----------------------------
+// -- static chrome (works on the login screen too) ---------------------
+
+for (const node of document.querySelectorAll('[data-icon]')) {
+  node.prepend(icon(node.dataset.icon, node.classList.contains('rail-btn') ? 18 : 15));
+  if (node.tagName === 'SPAN' && node.childElementCount === 1 && !node.textContent) {
+    node.style.display = 'contents';
+  }
+}
+$('#brand-mark').replaceWith(logoMark(22));
 
 function applyTheme(theme) {
   document.body.dataset.theme = theme;
   localStorage.setItem('tifera.theme', theme);
+  $('#theme-btn').replaceChildren(icon(theme === 'dark' ? 'sun' : 'moon', 17));
   refreshThemes();
 }
 applyTheme(localStorage.getItem('tifera.theme') || 'dark');
@@ -30,10 +42,18 @@ $('#settings-btn').addEventListener('click', openSettings);
 
 // -- the app, wired once a session exists ------------------------------
 
+const OPENERS = { kubectl: openKubectl, metrics: openMetrics, topology: openTopology,
+                  events: openEventsFeed, actions: openActions,
+                  snippets: openSnippets, recordings: openRecordings };
+// rail button -> the tab id its view opens as (for the active highlight)
+const VIEW_TAB = { kubectl: 'kubectl', metrics: 'metrics', topology: 'topology',
+                   events: 'eventsfeed', actions: 'actions', snippets: 'snippets',
+                   recordings: 'recordings' };
+
 function boot(user) {
   document.body.dataset.role = user.role;
   setClientName(user.username);   // presence/collab show the real username
-  $('#sb-user').replaceChildren(userMenu(user));
+  $('#account').replaceChildren(userMenu(user));
 
   // Viewers cannot use operator-only features; hide the entry points (the
   // server enforces the real boundary regardless).
@@ -42,36 +62,26 @@ function boot(user) {
       document.querySelector(`[data-open="${v}"]`)?.classList.add('hidden');
     }
     $('#bcast-toggle')?.classList.add('hidden');
-    $('#search-trigger')?.querySelector('.search-text')
-      ?.replaceChildren(document.createTextNode('Search pods & views…'));
+    $('#search-trigger .search-text').textContent = 'Jump to a pod or view';
   }
   // The kubectl console runs as TifEra's ServiceAccount: admin-only unless
   // the server lowers TIFERA_KUBECTL_MIN_ROLE.
   if (!canKubectl()) document.querySelector('[data-open="kubectl"]')?.classList.add('hidden');
 
-  initSidebarResize();
+  initRail();
+  initSidebar();
 
-  const OPENERS = { kubectl: openKubectl, metrics: openMetrics, topology: openTopology,
-                    events: openEventsFeed, actions: openActions,
-                    snippets: openSnippets, recordings: openRecordings };
-  for (const btn of document.querySelectorAll('#global-tabs [data-open]')) {
-    btn.addEventListener('click', () => OPENERS[btn.dataset.open]());
-  }
   $('#filter').addEventListener('input', (e) => tree.setFilter(e.target.value));
   $('#search-trigger').addEventListener('click', openPalette);
 
   if (canOperate()) {
-    $('#bcast-toggle').addEventListener('click', () => {
-      const bar = $('#bcast-bar');
-      bar.classList.toggle('hidden');
-      if (!bar.classList.contains('hidden')) $('#bcast-input').focus();
-    });
+    $('#bcast-toggle').addEventListener('click', toggleBroadcast);
     $('#bcast-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.target.value) { broadcastLine(e.target.value); e.target.value = ''; }
     });
   }
 
-  wireStatusBar();
+  wireChrome();
   updateConn();
   tree.init();
   initDashboard();
@@ -81,63 +91,98 @@ function boot(user) {
   connect();
 }
 
-// -- resizable sidebar (feature 6) -------------------------------------
+function toggleBroadcast() {
+  const bar = $('#bcast-bar');
+  bar.classList.toggle('hidden');
+  const open = !bar.classList.contains('hidden');
+  $('#bcast-toggle').setAttribute('aria-pressed', String(open));
+  if (open) $('#bcast-input').focus();
+}
 
-function initSidebarResize() {
+// -- rail ----------------------------------------------------------------
+
+function initRail() {
+  for (const btn of document.querySelectorAll('#rail [data-open]')) {
+    btn.addEventListener('click', () => OPENERS[btn.dataset.open]());
+  }
+  $('#rail [data-view="home"]').addEventListener('click', showHome);
+  onViewChange(markRail);
+  markRail();
+}
+
+function markRail() {
+  const view = currentView();
+  $('#rail [data-view="home"]').classList.toggle('active', view === 'home');
+  for (const btn of document.querySelectorAll('#rail [data-open]')) {
+    btn.classList.toggle('active', view === VIEW_TAB[btn.dataset.open]);
+  }
+}
+
+// -- inventory panel: show/hide + resize -----------------------------------
+
+function initSidebar() {
+  const invBtn = $('#inv-btn');
+  const setHidden = (hidden) => {
+    document.body.classList.toggle('inv-hidden', hidden);
+    invBtn.setAttribute('aria-pressed', String(!hidden));
+    localStorage.setItem('tifera.inventoryHidden', hidden ? '1' : '0');
+  };
+  setHidden(localStorage.getItem('tifera.inventoryHidden') === '1');
+  invBtn.addEventListener('click', () => setHidden(!document.body.classList.contains('inv-hidden')));
+
+  const sidebar = $('#sidebar');
   const saved = parseInt(localStorage.getItem('tifera.sidebarWidth') || '', 10);
-  if (saved >= 240 && saved <= 640) $('#sidebar').style.width = `${saved}px`;
+  if (saved >= 240 && saved <= 640) sidebar.style.width = `${saved}px`;
   let dragging = false;
-  $('#sidebar-resize').addEventListener('mousedown', (e) => { dragging = true; e.preventDefault(); document.body.classList.add('resizing'); });
+  $('#sidebar-resize').addEventListener('mousedown', (e) => {
+    dragging = true; e.preventDefault(); document.body.classList.add('resizing');
+  });
   window.addEventListener('mousemove', (e) => {
     if (!dragging) return;
-    $('#sidebar').style.width = `${Math.min(640, Math.max(240, e.clientX))}px`;
+    const left = sidebar.getBoundingClientRect().left;
+    sidebar.style.width = `${Math.min(640, Math.max(240, e.clientX - left))}px`;
   });
   window.addEventListener('mouseup', () => {
     if (!dragging) return;
     dragging = false;
     document.body.classList.remove('resizing');
-    localStorage.setItem('tifera.sidebarWidth', String(parseInt(getComputedStyle($('#sidebar')).width, 10)));
+    localStorage.setItem('tifera.sidebarWidth', String(parseInt(getComputedStyle(sidebar).width, 10)));
   });
 }
 
-// -- status bar --------------------------------------------------------
+// -- connection pill, home badge, banners -----------------------------------
 
-function podBad(p) {
-  const r = (p.reason || p.phase || '').toLowerCase();
-  if (p.phase === 'Failed' || r.includes('crash') || r.includes('error') || r.includes('backoff')) return true;
-  if (p.phase === 'Running' && !p.containers.every((c) => c.ready)) return true;
-  return false;
+function updateBadge() {
+  let issues = 0;
+  for (const p of state.pods.values()) if (isIssue(p)) issues++;
+  const badge = $('#home-badge');
+  badge.textContent = issues > 99 ? '99+' : String(issues);
+  badge.classList.toggle('hidden', !issues);
+  $('#rail [data-view="home"]').setAttribute('aria-label',
+    issues ? `Home, ${issues} pod${issues > 1 ? 's' : ''} need attention` : 'Home');
 }
-function updateCounts() {
-  const pods = [...state.pods.values()];
-  const running = pods.filter((p) => p.phase === 'Running' && p.containers.every((c) => c.ready)).length;
-  const issues = pods.filter(podBad).length;
-  $('#sb-counts').replaceChildren(
-    el('span', { class: 'sb-metric', title: 'Pods' }, el('span', { class: 'sb-dot ok' }), `${running} running`),
-    el('span', { class: `sb-metric ${issues ? 'warn' : ''}`, title: 'Pods with issues' },
-       el('span', { class: `sb-dot ${issues ? 'bad' : 'muted'}` }), `${issues} issues`),
-    el('span', { class: 'sb-metric', title: 'Total pods' }, `${pods.length} pods`));
-  let sessions = 0;
-  for (const list of state.presence.values()) sessions += list.length;
-  $('#sb-sessions').textContent = sessions ? `${sessions} session${sessions > 1 ? 's' : ''}` : '';
-}
+
 function updateConn() {
   const ok = state.connected;
-  $('#sb-conn').classList.toggle('online', ok);
-  $('#sb-conn').classList.toggle('offline', !ok);
-  $('#sb-conn-text').textContent = ok ? 'Connected' : 'Reconnecting…';
+  const pill = $('#conn-pill');
+  pill.classList.toggle('online', ok);
+  pill.classList.toggle('offline', !ok);
+  $('#conn-text').textContent = ok ? 'Live' : 'Reconnecting…';
+  const id = state.identity;
+  pill.title = id.pod
+    ? `${ok ? 'Connected' : 'Reconnecting'} · console pod ${id.namespace}/${id.pod} `
+      + `on ${id.node || '?'} · TifEra v${id.version}`
+    : (ok ? 'Connected' : 'Reconnecting');
 }
 
-function wireStatusBar() {
+function wireChrome() {
   on('hello', () => {
-    const id = state.identity;
-    $('#sb-cluster').textContent = `${id.namespace}/${id.pod} @ ${id.node || '?'}`;
-    $('#sb-version').textContent = `v${id.version}`;
-    updateCounts();
+    $('#conn-version').textContent = state.identity.version ? `v${state.identity.version}` : '';
+    updateConn();
+    updateBadge();
     restoreWorkspace();
   });
-  on('pods', updateCounts);
-  on('presence', updateCounts);
+  on('pods', updateBadge);
 
   const knownShared = new Set();
   on('presence', (m) => {
@@ -145,8 +190,8 @@ function wireStatusBar() {
     const ids = new Set(shared.map((s) => s.sessionId));
     for (const s of shared) {
       if (!knownShared.has(s.sessionId) && canOperate()) {
-        toast(`${s.owner || s.clientName || 'someone'} is sharing a shell in ${m.target} - `
-              + 'click "join" in the tree to collaborate', 'info', 6000);
+        toast(`${s.owner || s.clientName || 'someone'} is sharing a shell in ${m.target}. `
+              + 'Join it from Home or from the inventory.', 'info', 6000);
       }
     }
     for (const id of [...knownShared]) {
@@ -158,8 +203,9 @@ function wireStatusBar() {
   on('rbac', () => {
     const banner = $('#rbac-banner');
     if (!state.rbac || !state.rbac.length) { banner.classList.add('hidden'); return; }
-    banner.textContent = `ServiceAccount is missing permissions: ${state.rbac.join(', ')} - `
-      + 'some features will fail. Fix the ClusterRole in deploy/tifera.yaml.';
+    banner.replaceChildren(icon('warning', 15),
+      `The ServiceAccount is missing permissions: ${state.rbac.join(', ')}. `
+      + 'Some features will fail until the ClusterRole in deploy/tifera.yaml is fixed.');
     banner.classList.remove('hidden');
   });
   on('metrics', () => {
@@ -168,7 +214,7 @@ function wireStatusBar() {
   on('conn', () => {
     document.body.classList.toggle('disconnected', !state.connected);
     updateConn();
-    if (!state.connected) toast('events connection lost - reconnecting…', 'warn', 2500);
+    if (!state.connected) toast('Events connection lost. Reconnecting…', 'warn', 2500);
   });
 }
 

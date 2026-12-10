@@ -4,9 +4,12 @@
 import { api, el, toast } from './util.js';
 import { canOperate } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
+import { icon } from './icons.js';
 
 // Kinds the backend accepts a YAML apply for (mirrors resources._WRITERS).
 const EDITABLE = new Set(['Service', 'ConfigMap', 'Deployment', 'StatefulSet', 'DaemonSet']);
+export const KIND_ICON = { Service: 'service', ConfigMap: 'braces', Secret: 'key',
+                           Deployment: 'box', StatefulSet: 'stack', DaemonSet: 'satellite' };
 
 export function openDescribe(kind, namespace, name) {
   const tabId = `describe-${kind}/${namespace}/${name}`;
@@ -23,16 +26,19 @@ export function openDescribe(kind, namespace, name) {
   let editing = false;
 
   function setToolbar() {
-    const btns = [el('button', { text: '🔄', title: 'Reload', onclick: load })];
+    const btns = [el('button', { class: 'icon-only', title: 'Reload', 'aria-label': 'Reload', onclick: load },
+      icon('refresh', 14))];
     if (editable && !editing) {
-      btns.push(el('button', { text: '✏ Edit', title: 'Edit & apply YAML', onclick: startEdit }));
+      btns.push(el('button', { title: 'Edit and apply the YAML', onclick: startEdit }, icon('edit', 14), 'Edit'));
     } else if (editing) {
       btns.push(
-        el('button', { text: '✅ Apply', class: 'primary', title: 'Apply the edited YAML', onclick: apply }),
-        el('button', { text: '✖ Cancel', onclick: cancel }));
+        el('button', { class: 'ghost', onclick: cancel }, 'Cancel'),
+        el('button', { class: 'primary', title: 'Apply the edited YAML', onclick: apply }, icon('check', 14), 'Apply'));
     }
     toolbar.replaceChildren(
-      el('span', { class: 'target-label', text: `${kind} · ${namespace}/${name}` }),
+      el('span', { class: 'toolbar-title', text: kind }),
+      el('span', { class: 'target-label', text: `${namespace}/${name}` }),
+      el('span', { class: 'grow' }),
       ...btns);
   }
 
@@ -76,7 +82,7 @@ export function openDescribe(kind, namespace, name) {
     }
   }
 
-  addTab({ id: tabId, title: `📄 ${name}`, kind: 'describe', el: root,
+  addTab({ id: tabId, title: name, icon: KIND_ICON[kind] || 'file', kind: 'describe', el: root,
            restore: { kind: 'describe', k: kind, ns: namespace, name } });
   setToolbar();
   load();

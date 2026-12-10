@@ -5,12 +5,13 @@ import { $, api, el } from './util.js';
 import { canKubectl, canOperate, state } from './state.js';
 import { openTerminal } from './terminal.js';
 import { openPod } from './podpanel.js';
-import { openDescribe } from './describe.js';
+import { KIND_ICON, openDescribe } from './describe.js';
 import { openMetrics } from './metricsview.js';
 import { openTopology } from './topologyview.js';
 import { openActions, openEventsFeed, openSnippets } from './toolsview.js';
 import { openKubectl } from './kubectl.js';
 import { openRecordings } from './recordings.js';
+import { icon } from './icons.js';
 
 const MAX = 40;
 let items = [];
@@ -19,8 +20,6 @@ let sel = 0;
 // Non-pod resource name index (feature 5), refreshed lazily on palette open.
 let resources = [];
 let resourcesAt = 0;
-const KIND_ICON = { Service: '🔀', ConfigMap: '🗄', Secret: '🔑',
-                    Deployment: '📦', StatefulSet: '🗃', DaemonSet: '🛰' };
 
 async function refreshResources() {
   if (Date.now() - resourcesAt < 15000 && resources.length) return;
@@ -32,26 +31,26 @@ async function refreshResources() {
 
 function views() {
   const v = [
-    { icon: '📊', title: 'Metrics', sub: 'view', run: openMetrics },
-    { icon: '🕸', title: 'Topology', sub: 'view', run: openTopology },
-    { icon: '🔔', title: 'Events', sub: 'view', run: openEventsFeed },
+    { icon: 'pulse', title: 'Metrics', sub: 'cluster usage', run: openMetrics },
+    { icon: 'topology', title: 'Topology', sub: 'services and workloads', run: openTopology },
+    { icon: 'bell', title: 'Events', sub: 'cluster events', run: openEventsFeed },
   ];
   if (canKubectl()) {
-    v.unshift({ icon: '⎈', title: 'Kubectl', sub: 'in-cluster console', run: openKubectl });
+    v.unshift({ icon: 'code', title: 'kubectl', sub: 'in-cluster console', run: openKubectl });
   }
   if (canOperate()) {
-    v.push({ icon: '🧾', title: 'Actions', sub: 'action log', run: openActions },
-           { icon: '✂', title: 'Snippets', sub: 'view', run: openSnippets },
-           { icon: '🎬', title: 'Recordings', sub: 'session playback', run: openRecordings });
+    v.push({ icon: 'list', title: 'Action log', sub: 'who did what', run: openActions },
+           { icon: 'scissors', title: 'Snippets', sub: 'saved commands', run: openSnippets },
+           { icon: 'record', title: 'Recordings', sub: 'session playback', run: openRecordings });
   }
-  return v;
+  return v.map((x) => ({ ...x, group: 'Views' }));
 }
 
 function build(query) {
   const q = query.trim().toLowerCase();
   const out = [];
   for (const v of views()) {
-    if (!q || v.title.toLowerCase().includes(q)) out.push(v);
+    if (!q || v.title.toLowerCase().includes(q) || v.sub.includes(q)) out.push(v);
   }
   if (q) {
     for (const p of state.pods.values()) {
@@ -63,8 +62,8 @@ function build(query) {
           const hay = `${podHay}/${c.name}`.toLowerCase();
           if (hay.includes(q)) {
             out.push({
-              icon: '⌨', title: c.name,
-              sub: `shell · ${p.namespace}/${p.name}`,
+              icon: 'terminal', title: c.name, group: 'Open a shell',
+              sub: `${p.namespace}/${p.name}`,
               run: () => openTerminal(p.namespace, p.name, c.name),
             });
             addedPod = true;
@@ -73,7 +72,7 @@ function build(query) {
       }
       if (!addedPod && podHay.includes(q)) {
         out.push({
-          icon: '📦', title: p.name, sub: `pod · ${p.namespace}`,
+          icon: 'box', title: p.name, sub: p.namespace, group: 'Pods',
           run: () => openPod(p),
         });
       }
@@ -85,34 +84,47 @@ function build(query) {
       if (`${r.namespace}/${r.name}`.toLowerCase().includes(q) ||
           r.kind.toLowerCase().includes(q)) {
         out.push({
-          icon: KIND_ICON[r.kind] || '',
+          icon: KIND_ICON[r.kind] || 'file', group: 'Resources',
           title: r.name, sub: `${r.kind} · ${r.namespace}`,
           run: () => openDescribe(r.kind, r.namespace, r.name),
         });
       }
     }
   }
-  return out.slice(0, MAX + 5);
+  // Keep each group together (containers and pods interleave while scanning).
+  const order = ['Views', 'Open a shell', 'Pods', 'Resources'];
+  return out.slice(0, MAX + 5)
+    .map((it, i) => ({ it, i }))
+    .sort((a, b) => order.indexOf(a.it.group) - order.indexOf(b.it.group) || a.i - b.i)
+    .map((x) => x.it);
 }
 
 function renderList() {
   const list = $('#palette-list');
-  list.replaceChildren(...items.map((it, i) =>
-    el('div', {
-      class: `palette-item ${i === sel ? 'sel' : ''}`,
+  const nodes = [];
+  let group = null;
+  items.forEach((it, i) => {
+    if (it.group !== group) {
+      group = it.group;
+      nodes.push(el('div', { class: 'palette-group', text: group }));
+    }
+    nodes.push(el('div', {
+      class: `palette-item ${i === sel ? 'sel' : ''}`, role: 'option',
       onmousemove: () => { if (sel !== i) { sel = i; paint(); } },
       onclick: () => choose(i),
     },
-    el('span', { class: 'palette-ico', text: it.icon }),
-    el('span', { class: 'palette-title', text: it.title }),
-    el('span', { class: 'palette-sub', text: it.sub }))));
+    el('span', { class: 'palette-ico' }, icon(it.icon, 15)),
+    el('span', { class: it.group === 'Views' ? 'palette-title' : 'palette-title mono', text: it.title }),
+    el('span', { class: 'palette-sub', text: it.sub })));
+  });
+  list.replaceChildren(...nodes);
   if (!items.length) {
-    list.replaceChildren(el('div', { class: 'palette-empty', text: 'no matches' }));
+    list.replaceChildren(el('div', { class: 'palette-empty', text: 'No matches' }));
   }
 }
 
 function paint() {
-  const rows = $('#palette-list').children;
+  const rows = $('#palette-list').querySelectorAll('.palette-item');
   for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('sel', i === sel);
   rows[sel]?.scrollIntoView({ block: 'nearest' });
 }
