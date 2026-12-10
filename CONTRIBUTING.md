@@ -103,6 +103,13 @@ on the node.
   `auth_gate` middleware and the per-WS `_ws_user` check in `app.py` are the
   boundary. Viewers must never reach shells, files, kubectl, logs, Secrets or
   any write. UI hiding is convenience, not enforcement.
+- **Check the role in the namespace, not just the role.** Roles can be
+  granted per namespace (0.4.0), and the middleware only checks the user's
+  highest role. Every handler that touches a namespace calls
+  `_need(request, ns, role)` (cluster-wide data: `_need_cluster`), lists are
+  filtered with `_sees`, WebSockets pass `namespace=` to `_ws_user`, and
+  anything broadcast on `/ws/events` must be filterable in `_view_for`. The
+  scoped-user tests in `test_app.py` show the pattern.
 - **Frontend stays dependency-free.** Vanilla ES modules, no build step,
   no CDN loads (CSP is `default-src 'self'`); vendor new libraries into
   `static/vendor/` only with good reason.

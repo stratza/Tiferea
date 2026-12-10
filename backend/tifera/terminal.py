@@ -54,12 +54,13 @@ def _text(raw) -> str:
     return raw or ""
 
 
-def _open_exec(namespace: str, pod: str, container: str, shell: str):
-    """Open a TTY exec stream running `shell`; raise ShellNotFound if the
-    kubelet rejects it (typically: executable not found)."""
+def _open_exec(namespace: str, pod: str, container: str, shell: str | tuple):
+    """Open a TTY exec stream running `shell` (an executable, or a full
+    argv tuple for the node shell); raise ShellNotFound if the kubelet
+    rejects it (typically: executable not found)."""
     v1 = client.CoreV1Api()
     ws = stream(v1.connect_get_namespaced_pod_exec, pod, namespace,
-                container=container, command=[shell],
+                container=container, command=[shell] if isinstance(shell, str) else list(shell),
                 stdin=True, stdout=True, stderr=True, tty=True,
                 binary=True, _preload_content=False)
     # A missing binary is reported on the error channel moments after the
@@ -72,7 +73,8 @@ def _open_exec(namespace: str, pod: str, container: str, shell: str):
                 reason = _text(ws.read_channel(ERROR_CHANNEL))
             except Exception:  # noqa: BLE001
                 reason = ""
-            raise ShellNotFound(f"{shell}: {reason.strip() or 'exec stream closed immediately'}")
+            name = shell if isinstance(shell, str) else shell[0]
+            raise ShellNotFound(f"{name}: {reason.strip() or 'exec stream closed immediately'}")
         if ws.peek_stdout() or ws.peek_stderr():
             break  # the shell produced output (prompt) - it is alive
     return ws
@@ -311,7 +313,7 @@ class SessionManager:
 
     def create(self, namespace: str, pod: str, container: str, *,
                owner: str, client_id: str, client_ip: str,
-               shell: str | None = None) -> Session:
+               shell: str | tuple | None = None) -> Session:
         if self.count_for(owner) >= cfg.MAX_SESSIONS_PER_USER:
             raise SessionLimit(f"you already have {cfg.MAX_SESSIONS_PER_USER} open "
                                "sessions - close some first")
@@ -326,9 +328,12 @@ class SessionManager:
             except ShellNotFound as exc:
                 last_error = exc
         if ws is None:
+            tried = ", ".join(c if isinstance(c, str) else c[0] for c in candidates)
             raise ShellNotFound(
                 f"no usable shell in {target_key(namespace, pod, container)} "
-                f"(tried {', '.join(candidates)}) - last error: {last_error}")
+                f"(tried {tried}) - last error: {last_error}")
+        if not isinstance(candidate, str):
+            candidate = " ".join(candidate[:2]) + " …"     # display/log form
         session = Session(ws, namespace=namespace, pod=pod, container=container,
                           shell=candidate, owner=owner, client_id=client_id,
                           client_ip=client_ip)

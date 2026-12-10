@@ -12,7 +12,17 @@ users sign in; roles Admin/Operator/Viewer are enforced server-side.
 {{- if .Values.config.anonymousViewer }}
 Anonymous "Continue as Viewer" is ENABLED (config.anonymousViewer).
 {{- end }}
+{{- if .Values.sso.enabled }}
+Single sign-on is ENABLED ({{ .Values.sso.issuer }}). Register this redirect URL at the IdP:
+  {{ .Values.sso.redirectUrl | default "https://<your TifEra host>/api/auth/oidc/callback" }}
+Keep one local admin account as break-glass.
+{{- end }}
 The kubectl console requires the {{ .Values.config.kubectlMinRole }} role (it runs as TifEra's ServiceAccount).
+{{- if .Values.nodeShell.enabled }}
+NODE SHELL is ENABLED: admins can get root on any node through a privileged pod
+in {{ .Release.Namespace }}. That namespace must admit privileged pods
+(Pod Security "privileged") - keep it for TifEra alone.
+{{- end }}
 Auth state lives in Secret {{ include "tifera.authSecret" . }} in {{ .Release.Namespace }}.
 TifEra terminates no TLS, so front any exposure beyond local port-forward with
 a TLS proxy (session cookies/passwords cross the wire).

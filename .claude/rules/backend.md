@@ -9,7 +9,11 @@ paths:
 ## Structure
 - `app.py` holds every route and WebSocket; modules hold logic and singletons
   (`sessions`, `kubeshell.shells`, `inventory`, `metrics_poller`, `broadcaster`,
-  `actionlog`, `snippet_store`, `presence`, `editors`, `resource_index`, `auth.store`).
+  `actionlog`, `snippet_store`, `runbook_store`, `presence`, `editors`, `resource_index`,
+  `auth.store`, `audit.forwarder`, `nodeshell.reaper`, `browse.discovery`).
+- Pure logic lives in pure functions (`diagnose.diagnose`, `workloads.summarize`/`rollback_template`,
+  `nodes.drain_plan`, `gitops.managed_by`, `oidc.map_groups`) so it is unit-tested without a cluster.
+- `actionlog.record()` also feeds `audit.forwarder.emit()` - never block or raise there.
   Singletons are started/stopped in `app.lifespan` — register new ones there.
 - Every handler may assume an already-configured in-cluster k8s client
   (`verify_or_die()` ran before `app` was imported). Never call `config.load_*` elsewhere.
@@ -32,10 +36,15 @@ paths:
   with try/except + `log.exception`, or one error stops the worker forever.
 
 ## Security checklist for any new endpoint
-1. Role: REST default is operator via `_min_role`; add to `_VIEWER_GET` only for non-sensitive
-   GETs (`_VIEWER_POST` for the few viewer-safe POSTs); admin-only paths live under `/api/auth/users`.
-   WS: `_origin_ok(ws)` then `_ws_user(ws, role)` *before* `ws.accept()`; close codes 4403 (origin) /
-   4401 (auth); long-lived WS also run `_revocation_watch`. List the route in `tests/test_app.py`.
+1. Role: REST default is operator via `_min_role` (checked against `auth.max_role(user)`, the
+   highest role anywhere); add to `_VIEWER_GET`/`_VIEWER_GET_PREFIXES` only for non-sensitive
+   GETs (`_VIEWER_POST` for the few viewer-safe POSTs); admin-only: `/api/auth/users*` and non-GET
+   `/api/nodes/*`. **Then the namespace:** `_need(request, ns, role)` in the handler (grants are
+   per namespace; restricted users have no role outside them), `_need_cluster` for cluster-wide
+   data, `_sees(user, ns)` to filter lists. WS: `_origin_ok(ws)` then
+   `_ws_user(ws, role, namespace=ns)` (or `cluster=True`) *before* `ws.accept()`; close codes 4403
+   (origin) / 4401 (auth); long-lived WS also run `_revocation_watch`. Anything broadcast on
+   `/ws/events` must be namespace-filterable in `_view_for`. List the route in `tests/test_app.py`.
    Anything that execs into a pod calls `_check_pod_access(user, ns, pod)` (TifEra's own pods are
    admin-only: they hold its SA token, which can read the auth Secret's signing key).
    Viewer-visible data goes through `resources.redact_for_viewer` / `_scrub_for_viewer`.

@@ -11,7 +11,8 @@ paths:
 - **Two deployment paths must stay equivalent:** `deploy/tifera.yaml` (plain manifest) and
   `deploy/helm/tifera` (chart). Any change to resources, env, securityContext, probes or RBAC goes in both.
 - **RBAC changes come in threes:** ClusterRole in `deploy/tifera.yaml`, `templates/rbac.yaml`
-  (respect `rbac.allowPodDelete` / `rbac.allowApply`), and `incluster.py::REQUIRED_ACCESS`
+  (respect `rbac.allowPodDelete` / `allowApply` / `allowWorkloadActions` / `allowNodeActions`),
+  and `incluster.py::REQUIRED_ACCESS`
   (test verbs the code actually uses: WS exec = `get pods/exec`, SPDY = `create`).
   The namespaced Role `tifera-auth` grants `create secrets` + `get/update` on the auth Secret only
   (name = `TIFERA_AUTH_SECRET`, Helm `config.authSecretName`, default `tifera-auth` - never derive it
@@ -32,3 +33,8 @@ paths:
   `.github/scripts/check_versions.py [X.Y.Z]` checks all of these (CI + release).
 - New env vars go in `config.py`, README's config table, Helm `values.yaml` + `templates/deployment.yaml`
   (and, if worth surfacing, a commented hint in `deploy/tifera.yaml`).
+- **Optional features ship off and gated in both paths:** node shell (`nodeShell.enabled` renders
+  its pod create/delete Role in the release namespace; the plain manifest only documents it in
+  comments), SSO (`sso.enabled`, fails the render without issuer/clientId), audit webhook. Their
+  secrets (OIDC client secret, webhook URL) go in the chart's `<fullname>-config` Secret or an
+  `existingSecret`, never in plain env values.

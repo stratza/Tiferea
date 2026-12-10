@@ -10,17 +10,52 @@ export const state = {
   identity: {},
   rbac: null,             // null = check running, [] = ok, [...] = missing
   connected: false,
-  user: null,             // { username, role } once authenticated
+  user: null,             // { username, role, grants?, restrict? } once authenticated
   kubectlRole: 'admin',   // minimum role for the kubectl console (server-set)
 };
 
 const ROLE_LEVEL = { viewer: 1, operator: 2, admin: 3 };
+const best = (roles) => roles.reduce((a, b) => (ROLE_LEVEL[b] > ROLE_LEVEL[a] ? b : a));
+const globCache = new Map();
+function nsMatches(pattern, ns) {
+  let re = globCache.get(pattern);
+  if (!re) {
+    const body = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    re = new RegExp(`^${body}$`);
+    globCache.set(pattern, re);
+  }
+  return re.test(ns);
+}
+
+// Role helpers mirror auth.effective_role / max_role on the server, which is
+// what enforces them; here they only decide what to show.
 export function role() { return state.user ? state.user.role : 'viewer'; }
-export function canOperate() { return ROLE_LEVEL[role()] >= ROLE_LEVEL.operator; }
+export function roleIn(ns) {
+  const u = state.user;
+  if (!u) return null;
+  const matched = Object.entries(u.grants || {}).filter(([p]) => nsMatches(p, ns)).map(([, r]) => r);
+  if (u.restrict) return matched.length ? best(matched) : null;
+  return best([u.role, ...matched]);
+}
+export function maxRole() {
+  const u = state.user;
+  if (!u) return 'viewer';
+  const roles = Object.values(u.grants || {});
+  if (!u.restrict) roles.push(u.role);
+  return roles.length ? best(roles) : 'viewer';
+}
+export function canOperate() { return ROLE_LEVEL[maxRole()] >= ROLE_LEVEL.operator; }   // anywhere
+export function canOperateIn(ns) { return (ROLE_LEVEL[roleIn(ns)] || 0) >= ROLE_LEVEL.operator; }
 export function isAdmin() { return role() === 'admin'; }
-export function isViewer() { return role() === 'viewer'; }
-export function canKubectl() {
-  return ROLE_LEVEL[role()] >= (ROLE_LEVEL[state.kubectlRole] || ROLE_LEVEL.admin);
+export function isViewer() { return maxRole() === 'viewer'; }
+export function isScoped() {
+  const u = state.user;
+  return !!u && (!!u.restrict || Object.keys(u.grants || {}).length > 0);
+}
+export function canKubectl() {   // cluster-wide role only: it runs as TifEra's ServiceAccount
+  const u = state.user;
+  return !!u && !u.restrict
+    && ROLE_LEVEL[role()] >= (ROLE_LEVEL[state.kubectlRole] || ROLE_LEVEL.admin);
 }
 // Sessions are owned by the signed-in user (presence carries the owner's
 // username; the browser's client ID is no longer broadcast).

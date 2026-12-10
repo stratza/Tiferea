@@ -39,3 +39,21 @@ export function healthTone(p) {
 export function statusText(p) {
   return p.reason || p.phase || 'Unknown';
 }
+
+// Kubernetes LabelSelector semantics (matchLabels + matchExpressions), the
+// same rule the server applies; an empty selector matches nothing.
+export function selectorMatches(selector, labels = {}) {
+  const ml = (selector && selector.matchLabels) || {};
+  const exprs = (selector && selector.matchExpressions) || [];
+  if (!Object.keys(ml).length && !exprs.length) return false;
+  for (const [k, v] of Object.entries(ml)) if (labels[k] !== v) return false;
+  for (const e of exprs) {
+    const has = Object.prototype.hasOwnProperty.call(labels, e.key);
+    const vals = e.values || [];
+    if (e.operator === 'In' && !(has && vals.includes(labels[e.key]))) return false;
+    if (e.operator === 'NotIn' && has && vals.includes(labels[e.key])) return false;
+    if (e.operator === 'Exists' && !has) return false;
+    if (e.operator === 'DoesNotExist' && has) return false;
+  }
+  return true;
+}

@@ -2,7 +2,7 @@
 // jump-to-view commands. Keyboard-driven, overlay, closes on Esc / click-out.
 
 import { $, api, el } from './util.js';
-import { canKubectl, canOperate, state } from './state.js';
+import { canKubectl, canOperate, canOperateIn, state } from './state.js';
 import { openTerminal } from './terminal.js';
 import { openPod } from './podpanel.js';
 import { KIND_ICON, openDescribe } from './describe.js';
@@ -11,9 +11,15 @@ import { openTopology } from './topologyview.js';
 import { openActions, openEventsFeed, openSnippets } from './toolsview.js';
 import { openKubectl } from './kubectl.js';
 import { openRecordings } from './recordings.js';
+import { openWorkload, openWorkloads } from './workloads.js';
+import { openNodes } from './nodes.js';
+import { openBrowser } from './browser.js';
+import { openPodsTable } from './podstable.js';
+import { openRunbooks } from './runbooks.js';
 import { icon } from './icons.js';
 
 const MAX = 40;
+const WORKLOAD_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet']);
 let items = [];
 let sel = 0;
 
@@ -31,15 +37,20 @@ async function refreshResources() {
 
 function views() {
   const v = [
+    { icon: 'table', title: 'Pods', sub: 'all pods in a table', run: openPodsTable },
+    { icon: 'stack', title: 'Workloads', sub: 'deployments, statefulsets, cronjobs', run: openWorkloads },
+    { icon: 'grid', title: 'Resources', sub: 'browse every kind, CRDs included', run: openBrowser },
     { icon: 'pulse', title: 'Metrics', sub: 'cluster usage', run: openMetrics },
     { icon: 'topology', title: 'Topology', sub: 'services and workloads', run: openTopology },
     { icon: 'bell', title: 'Events', sub: 'cluster events', run: openEventsFeed },
   ];
+  if (!state.user?.restrict) v.push({ icon: 'server', title: 'Nodes', sub: 'nodes, cordon and drain', run: openNodes });
   if (canKubectl()) {
     v.unshift({ icon: 'code', title: 'kubectl', sub: 'in-cluster console', run: openKubectl });
   }
   if (canOperate()) {
     v.push({ icon: 'list', title: 'Action log', sub: 'who did what', run: openActions },
+           { icon: 'book', title: 'Runbooks', sub: 'step-by-step troubleshooting', run: openRunbooks },
            { icon: 'scissors', title: 'Snippets', sub: 'saved commands', run: openSnippets },
            { icon: 'record', title: 'Recordings', sub: 'session playback', run: openRecordings });
   }
@@ -57,7 +68,7 @@ function build(query) {
       if (out.length > MAX) break;
       const podHay = `${p.namespace}/${p.name}`.toLowerCase();
       let addedPod = false;
-      if (canOperate()) {
+      if (canOperateIn(p.namespace)) {
         for (const c of p.containers) {
           const hay = `${podHay}/${c.name}`.toLowerCase();
           if (hay.includes(q)) {
@@ -86,7 +97,9 @@ function build(query) {
         out.push({
           icon: KIND_ICON[r.kind] || 'file', group: 'Resources',
           title: r.name, sub: `${r.kind} · ${r.namespace}`,
-          run: () => openDescribe(r.kind, r.namespace, r.name),
+          // Workloads open their page (actions, pods, history); the rest their YAML.
+          run: () => (WORKLOAD_KINDS.has(r.kind) ? openWorkload(r.kind, r.namespace, r.name)
+            : openDescribe(r.kind, r.namespace, r.name)),
         });
       }
     }

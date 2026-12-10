@@ -94,6 +94,40 @@ LIST_SECRETS = _flag("TIFERA_LIST_SECRETS", True)
 # workload specs, and anyone who can reach the Service could use it.
 ANONYMOUS_VIEWER = _flag("TIFERA_ANONYMOUS_VIEWER")
 
+# Single sign-on (OpenID Connect): on when issuer and client ID are set.
+OIDC_ISSUER = os.environ.get("TIFERA_OIDC_ISSUER", "").strip()
+OIDC_CLIENT_ID = os.environ.get("TIFERA_OIDC_CLIENT_ID", "").strip()
+OIDC_CLIENT_SECRET = os.environ.get("TIFERA_OIDC_CLIENT_SECRET", "")
+# The callback URL registered at the identity provider. Unset = derived from
+# the request's Host, which is wrong behind most proxies - set it there.
+OIDC_REDIRECT_URL = os.environ.get("TIFERA_OIDC_REDIRECT_URL", "").strip()
+OIDC_SCOPES = os.environ.get("TIFERA_OIDC_SCOPES", "openid profile email").strip()
+OIDC_USERNAME_CLAIM = os.environ.get("TIFERA_OIDC_USERNAME_CLAIM", "preferred_username").strip()
+OIDC_GROUPS_CLAIM = os.environ.get("TIFERA_OIDC_GROUPS_CLAIM", "groups").strip()
+# "group=role" pairs; role is admin|operator|viewer or operator@ns / viewer@ns.
+OIDC_ROLES = os.environ.get("TIFERA_OIDC_ROLES", "")
+# Role for signed-in users whose groups match nothing ("" = no access).
+OIDC_DEFAULT_ROLE = os.environ.get("TIFERA_OIDC_DEFAULT_ROLE", "").strip().lower()
+OIDC_CA_FILE = os.environ.get("TIFERA_OIDC_CA_FILE", "").strip()
+OIDC_LABEL = os.environ.get("TIFERA_OIDC_LABEL", "Single sign-on").strip()
+OIDC_ALLOW_HTTP = _flag("TIFERA_OIDC_ALLOW_HTTP")   # plain-HTTP IdP, test clusters only
+
+# Audit forwarding (copies of action-log entries; see audit.py).
+AUDIT_STDOUT = _flag("TIFERA_AUDIT_STDOUT", True)
+AUDIT_WEBHOOK_URL = os.environ.get("TIFERA_AUDIT_WEBHOOK_URL", "").strip()
+AUDIT_WEBHOOK_FORMAT = os.environ.get("TIFERA_AUDIT_WEBHOOK_FORMAT", "json").strip().lower()
+AUDIT_WEBHOOK_ACTIONS = os.environ.get("TIFERA_AUDIT_WEBHOOK_ACTIONS", "")
+
+# Node shell: admin-only privileged pod on a node (see nodeshell.py). Off by
+# default; Helm nodeShell.enabled also grants the pod-create RBAC it needs.
+NODE_SHELL = _flag("TIFERA_NODE_SHELL")
+NODE_SHELL_IMAGE = os.environ.get("TIFERA_NODE_SHELL_IMAGE", "busybox:1.36")
+
+# Shown in the top bar and the tab title, and prefixed to webhook messages.
+CLUSTER_NAME = os.environ.get("TIFERA_CLUSTER_NAME", "").strip()
+# Other TifEra consoles for the switcher: "Name=https://url, Name2=https://url2".
+OTHER_CONSOLES = os.environ.get("TIFERA_OTHER_CONSOLES", "")
+
 # Static frontend bundle (baked into the image)
 STATIC_DIR = os.environ.get(
     "TIFERA_STATIC_DIR",

@@ -25,6 +25,8 @@ EXPECTED_ROLES = {
     ("POST", "/api/auth/login"): "public",
     ("POST", "/api/auth/viewer"): "public",
     ("POST", "/api/auth/logout"): "public",
+    ("GET", "/api/auth/oidc/login"): "public",
+    ("GET", "/api/auth/oidc/callback"): "public",
     ("POST", "/api/auth/signout-all"): "viewer",
     ("GET", "/api/auth/users"): "admin",
     ("POST", "/api/auth/users"): "admin",
@@ -37,6 +39,16 @@ EXPECTED_ROLES = {
     ("GET", "/api/topology"): "viewer",
     ("GET", "/api/resources"): "viewer",
     ("GET", "/api/events"): "viewer",
+    ("GET", "/api/diagnose/{namespace}/{pod}"): "viewer",
+    ("GET", "/api/workloads"): "viewer",
+    ("GET", "/api/workloads/{kind}/{namespace}/{name}"): "viewer",
+    ("POST", "/api/workloads/{kind}/{namespace}/{name}/{action}"): "operator",
+    ("GET", "/api/nodes"): "viewer",
+    ("GET", "/api/nodes/{name}"): "viewer",
+    ("POST", "/api/nodes/{name}/{action}"): "admin",
+    ("GET", "/api/browse/kinds"): "viewer",
+    ("GET", "/api/browse/list"): "viewer",
+    ("GET", "/api/browse/object"): "viewer",
     ("GET", "/api/describe/{kind}/{namespace}/{name}"): "viewer",
     ("PUT", "/api/describe/{kind}/{namespace}/{name}"): "operator",
     ("GET", "/api/recordings"): "operator",
@@ -59,6 +71,10 @@ EXPECTED_ROLES = {
     ("GET", "/api/snippets"): "operator",
     ("POST", "/api/snippets"): "operator",
     ("DELETE", "/api/snippets/{snippet_id}"): "operator",
+    ("GET", "/api/runbooks"): "operator",
+    ("POST", "/api/runbooks"): "operator",
+    ("PUT", "/api/runbooks/{runbook_id}"): "operator",
+    ("DELETE", "/api/runbooks/{runbook_id}"): "operator",
 }
 EXPECTED_WS = {"/ws/events", "/ws/terminal/{namespace}/{pod}/{container}",
                "/ws/kubectl", "/ws/logs/{namespace}/{pod}/{container}"}
@@ -67,6 +83,7 @@ EXPECTED_WS = {"/ws/events", "/ws/terminal/{namespace}/{pod}/{container}",
 def _concrete(path: str) -> str:
     return (path.replace("{kind}", "Deployment").replace("{namespace}", "ns")
             .replace("{name}", "x").replace("{pod}", "p").replace("{container}", "c")
+            .replace("{action}", "restart").replace("{runbook_id}", "1")
             .replace("{username}", "u").replace("{snippet_id}", "1"))
 
 
@@ -100,7 +117,15 @@ def store(monkeypatch):
         "ada": {"role": "admin", "password": auth.hash_password("admin-pass-1"), "tv": 0},
         "olu": {"role": "operator", "password": auth.hash_password("oper-pass-1"), "tv": 0},
         "vic": {"role": "viewer", "password": auth.hash_password("view-pass-1"), "tv": 0},
+        # Operator in payments only, viewer elsewhere.
+        "gina": {"role": "viewer", "password": auth.hash_password("gina-pass-1"), "tv": 0,
+                 "grants": {"payments": "operator"}},
+        # Sees nothing but team-* namespaces, read-only.
+        "rita": {"role": "viewer", "password": auth.hash_password("rita-pass-1"), "tv": 0,
+                 "grants": {"team-*": "viewer"}, "restrict": True},
     }
+    monkeypatch.setattr(s, "_api", lambda: SimpleNamespace(
+        replace_namespaced_secret=lambda *a, **k: None))
     monkeypatch.setattr(auth, "store", s)
     monkeypatch.setattr(auth, "throttle", auth.LoginThrottle())
     return s
@@ -279,3 +304,177 @@ def test_events_feed_returns_newest_across_pages(monkeypatch):
     events = app_module._collect_events("", "")
     assert len(events) == 500
     assert events[0]["message"] == "newest"
+
+
+# -- namespace-scoped access ------------------------------------------------------------
+
+def _namespaced(min_role):
+    for route in app.routes:
+        if isinstance(route, APIRoute) and "{namespace}" in route.path:
+            for method in route.methods:
+                if EXPECTED_ROLES[(method, route.path)] == min_role:
+                    yield method, route.path
+
+
+def _forbid_cluster_calls(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("reached the Kubernetes API before the namespace check")
+    monkeypatch.setattr(app_module, "_protected_pod", boom)
+    monkeypatch.setattr(app_module.k8s, "CoreV1Api", boom)
+    for name in ("read_object", "replace_object"):
+        monkeypatch.setattr(app_module.resources, name, boom)
+
+
+def test_grants_do_not_reach_other_namespaces(store, monkeypatch):
+    """gina is an operator only in payments: every namespaced operator route
+    refuses namespace "ns" before touching the cluster."""
+    _forbid_cluster_calls(monkeypatch)
+    c = _client(store, "gina")
+    checked = 0
+    for method, path in _namespaced("operator"):
+        r = c.request(method, _concrete(path), params={"path": "/x"}, content=b"{}")
+        assert r.status_code == 403, (method, path, r.status_code, r.text)
+        checked += 1
+    assert checked >= 12
+    r = c.post("/api/editor", json={"namespace": "ns", "pod": "p", "container": "c",
+                                    "path": "/x", "action": "open"})
+    assert r.status_code == 403
+
+
+def test_restricted_user_sees_only_granted_namespaces(store, monkeypatch):
+    _forbid_cluster_calls(monkeypatch)
+    c = _client(store, "rita")
+    for method, path in _namespaced("viewer"):
+        assert c.request(method, _concrete(path)).status_code == 403, (method, path)
+    assert c.get("/api/metrics/history", params={"target": "ns/p/c"}).status_code == 403
+    assert c.get("/api/events", params={"namespace": "ns"}).status_code == 403
+    assert c.get("/api/topology", params={"namespace": "ns"}).status_code == 403
+    monkeypatch.setattr(app_module.inventory, "snapshot", lambda: [
+        {"namespace": "team-a", "name": "p1"}, {"namespace": "web", "name": "p2"}])
+    assert [p["name"] for p in c.get("/api/pods").json()["pods"]] == ["p1"]
+
+
+def test_grant_unlocks_operator_routes_in_its_namespace(store, monkeypatch):
+    deleted = []
+    monkeypatch.setattr(app_module.k8s, "CoreV1Api", lambda: SimpleNamespace(
+        delete_namespaced_pod=lambda pod, ns: deleted.append((ns, pod))))
+    monkeypatch.setattr(app_module.actionlog, "record", lambda *a, **k: None)
+    c = _client(store, "gina")
+    assert c.delete("/api/pods/payments/p").status_code == 200
+    assert c.delete("/api/pods/web/p").status_code == 403
+    assert deleted == [("payments", "p")]
+    assert _client(store, "rita").get("/api/actions").status_code == 403   # no operator anywhere
+
+
+def test_scoped_websockets(store, monkeypatch):
+    monkeypatch.setattr(cfg, "KUBECTL_MIN_ROLE", "operator")
+    for who, path in (("gina", "/ws/terminal/ns/p/c"), ("gina", "/ws/logs/ns/p/c"),
+                      ("gina", "/ws/kubectl"),       # grants never unlock kubectl
+                      ("rita", "/ws/logs/team-a/p/c")):
+        with pytest.raises(WebSocketDisconnect) as exc, \
+                _client(store, who).websocket_connect(path) as ws:
+            ws.receive_text()
+        assert exc.value.code == 4401, (who, path)
+
+
+def test_event_stream_is_filtered_per_namespace():
+    gina = {"username": "gina", "role": "viewer", "grants": {"payments": "operator"}}
+    rita = {"username": "rita", "role": "viewer", "grants": {"team-*": "viewer"},
+            "restrict": True}
+    sess = [{"sessionId": "s1", "owner": "olu"}]
+    view = app_module._view_for
+    assert view(gina, {"type": "presence", "target": "payments/p/c", "sessions": sess}) \
+        ["sessions"] == sess
+    assert view(gina, {"type": "presence", "target": "web/p/c", "sessions": sess}) \
+        ["sessions"] == [{"target": "web/p/c"}]
+    assert view(gina, {"type": "editor", "target": "web/p/c", "path": "/x"}) is None
+    assert view(gina, {"type": "editor", "target": "payments/p/c", "path": "/x"}) is not None
+    assert view(rita, {"type": "presence", "target": "web/p/c", "sessions": sess}) is None
+    assert view(rita, {"type": "pod", "op": "upsert", "pod": {"namespace": "web"}}) is None
+    hello = {"type": "hello",
+             "pods": [{"namespace": "team-a"}, {"namespace": "web"}],
+             "presence": {"team-a/p/c": sess, "web/p/c": sess},
+             "metrics": {"available": True, "nodes": [{"name": "n1"}],
+                         "pods": {"team-a/p/c": {"cpu": 1}, "web/p/c": {"cpu": 2}}}}
+    out = view(rita, hello)
+    assert out["pods"] == [{"namespace": "team-a"}]
+    assert out["presence"] == {"team-a/p/c": [{"target": "team-a/p/c"}]}
+    assert out["metrics"]["pods"] == {"team-a/p/c": {"cpu": 1}}
+    assert out["metrics"]["nodes"] == [{"name": "n1"}]
+
+
+def test_admin_edits_namespace_grants(store):
+    c = _client(store, "ada")
+    r = c.patch("/api/auth/users/olu", json={"grants": {"team-*": "operator"},
+                                             "restrict": True})
+    assert r.status_code == 200, r.text
+    assert store.get_user("olu")["grants"] == {"team-*": "operator"}
+    assert c.patch("/api/auth/users/olu", json={"grants": {"Bad NS": "viewer"}}).status_code == 400
+    assert c.patch("/api/auth/users/olu", json={"grants": {"x": "admin"}}).status_code == 400
+    assert c.patch("/api/auth/users/ada", json={"grants": {"x": "viewer"},
+                                                "restrict": True}).status_code == 400
+
+
+# -- workloads and nodes ---------------------------------------------------------------
+
+def test_workload_action_is_logged_and_own_namespace_is_admin_only(store, monkeypatch):
+    calls, logged = [], []
+    monkeypatch.setattr(app_module.workloads, "act",
+                        lambda *a: calls.append(a) or "rollout restart")
+    monkeypatch.setattr(app_module.actionlog, "record", lambda *a, **k: logged.append((a, k)))
+    monkeypatch.setattr(cfg, "NAMESPACE", "tifera")
+    r = _client(store, "gina").post("/api/workloads/Deployment/payments/api/restart")
+    assert r.status_code == 200, r.text
+    assert calls == [("Deployment", "payments", "api", "restart", {})]
+    assert logged[0][0] == ("workload_restart",) and logged[0][1]["namespace"] == "payments"
+    assert _client(store, "olu").post("/api/workloads/Deployment/tifera/tifera/restart") \
+        .status_code == 403
+    r = _client(store, "olu").post("/api/workloads/Deployment/web/api/scale", content=b"[1]")
+    assert r.status_code == 400
+
+
+def test_node_routes(store, monkeypatch):
+    monkeypatch.setattr(app_module.nodes, "cordon", lambda name, on: None)
+    monkeypatch.setattr(app_module.actionlog, "record", lambda *a, **k: None)
+    monkeypatch.setattr(app_module.nodes, "list_nodes", lambda: [{"name": "n1"}])
+    monkeypatch.setattr(app_module.inventory, "snapshot", lambda: [{"node": "n1"}])
+    assert _client(store, "olu").post("/api/nodes/n1/cordon").status_code == 403
+    assert _client(store, "ada").post("/api/nodes/n1/cordon").status_code == 200
+    assert _client(store, "ada").post("/api/nodes/n1/reboot").status_code == 404
+    r = _client(store, "vic").get("/api/nodes")
+    assert r.status_code == 200 and r.json()["nodes"][0]["pods"] == 1
+    assert _client(store, "rita").get("/api/nodes").status_code == 403   # restricted: no cluster data
+
+
+def test_browser_filters_kinds_by_role(store, monkeypatch):
+    kinds = [
+        {"group": "", "version": "v1", "plural": "persistentvolumeclaims", "kind": "PVC",
+         "namespaced": True, "builtin": True},
+        {"group": "", "version": "v1", "plural": "persistentvolumes", "kind": "PV",
+         "namespaced": False, "builtin": True},
+        {"group": "x.io", "version": "v1", "plural": "widgets", "kind": "Widget",
+         "namespaced": True, "builtin": False},
+    ]
+    monkeypatch.setattr(app_module.browse.discovery, "kinds", lambda refresh=False: kinds)
+
+    def plurals(who):
+        return [k["plural"] for k in _client(store, who).get("/api/browse/kinds").json()["kinds"]]
+    assert plurals("olu") == ["persistentvolumeclaims", "persistentvolumes", "widgets"]
+    assert plurals("vic") == ["persistentvolumeclaims", "persistentvolumes"]   # no custom resources
+    assert plurals("rita") == ["persistentvolumeclaims"]                         # no cluster scope
+    r = _client(store, "vic").get("/api/browse/list", params={
+        "group": "x.io", "version": "v1", "plural": "widgets", "namespace": "web"})
+    assert r.status_code == 403
+    r = _client(store, "rita").get("/api/browse/list", params={
+        "version": "v1", "plural": "persistentvolumes"})
+    assert r.status_code == 403
+
+
+def test_other_consoles_only_link_http_urls(monkeypatch):
+    monkeypatch.setattr(cfg, "OTHER_CONSOLES",
+                        "prod-eu=https://t.eu.example, bad=javascript:alert(1), x=, =https://y,"
+                        " staging = http://t.stg:8080/ ")
+    assert app_module._other_consoles() == [
+        {"name": "prod-eu", "url": "https://t.eu.example"},
+        {"name": "staging", "url": "http://t.stg:8080/"}]
+

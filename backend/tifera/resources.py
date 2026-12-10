@@ -172,7 +172,10 @@ def _pod_specs(obj: dict) -> list[dict]:
     out = []
     template = (spec.get("template") or {}).get("spec")
     if isinstance(template, dict):
-        out.append(template)            # Deployment / StatefulSet / DaemonSet / RS
+        out.append(template)            # Deployment / StatefulSet / DaemonSet / RS / Job
+    job = (((spec.get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec")
+    if isinstance(job, dict):
+        out.append(job)                 # CronJob
     if "containers" in spec:
         out.append(spec)                # Pod
     return out

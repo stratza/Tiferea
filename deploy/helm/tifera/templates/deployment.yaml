@@ -92,6 +92,69 @@ spec:
             {{- end }}
             - name: TIFERA_METRICS_INTERVAL
               value: {{ .Values.config.metricsIntervalSeconds | quote }}
+            - name: TIFERA_AUDIT_STDOUT
+              value: {{ ternary "1" "0" .Values.audit.stdout | quote }}
+            {{- if or .Values.audit.webhookUrl .Values.audit.existingSecret }}
+            - name: TIFERA_AUDIT_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.audit.existingSecret | default (printf "%s-config" (include "tifera.fullname" .)) }}
+                  key: webhook-url
+            - name: TIFERA_AUDIT_WEBHOOK_FORMAT
+              value: {{ .Values.audit.webhookFormat | quote }}
+            - name: TIFERA_AUDIT_WEBHOOK_ACTIONS
+              value: {{ .Values.audit.webhookActions | quote }}
+            {{- end }}
+            {{- if .Values.clusterName }}
+            - name: TIFERA_CLUSTER_NAME
+              value: {{ .Values.clusterName | quote }}
+            {{- end }}
+            {{- with .Values.otherConsoles }}
+            - name: TIFERA_OTHER_CONSOLES
+              value: {{ include "tifera.otherConsoles" $ | quote }}
+            {{- end }}
+            {{- if .Values.nodeShell.enabled }}
+            - name: TIFERA_NODE_SHELL
+              value: "1"
+            - name: TIFERA_NODE_SHELL_IMAGE
+              value: {{ .Values.nodeShell.image | quote }}
+            {{- end }}
+            {{- if .Values.sso.enabled }}
+            {{- if not (and .Values.sso.issuer .Values.sso.clientId) }}
+            {{- fail "sso.enabled needs sso.issuer and sso.clientId" }}
+            {{- end }}
+            - name: TIFERA_OIDC_ISSUER
+              value: {{ .Values.sso.issuer | quote }}
+            - name: TIFERA_OIDC_CLIENT_ID
+              value: {{ .Values.sso.clientId | quote }}
+            {{- if or .Values.sso.clientSecret .Values.sso.existingSecret }}
+            - name: TIFERA_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.sso.existingSecret | default (printf "%s-config" (include "tifera.fullname" .)) }}
+                  key: client-secret
+            {{- end }}
+            {{- with .Values.sso.redirectUrl }}
+            - name: TIFERA_OIDC_REDIRECT_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: TIFERA_OIDC_SCOPES
+              value: {{ .Values.sso.scopes | quote }}
+            - name: TIFERA_OIDC_USERNAME_CLAIM
+              value: {{ .Values.sso.usernameClaim | quote }}
+            - name: TIFERA_OIDC_GROUPS_CLAIM
+              value: {{ .Values.sso.groupsClaim | quote }}
+            - name: TIFERA_OIDC_ROLES
+              value: {{ .Values.sso.roles | quote }}
+            - name: TIFERA_OIDC_DEFAULT_ROLE
+              value: {{ .Values.sso.defaultRole | quote }}
+            - name: TIFERA_OIDC_LABEL
+              value: {{ .Values.sso.label | quote }}
+            {{- with .Values.sso.caFile }}
+            - name: TIFERA_OIDC_CA_FILE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

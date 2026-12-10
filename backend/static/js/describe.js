@@ -2,7 +2,8 @@
 // (feature 5). Secret values arrive masked and Secrets are not editable.
 
 import { api, el, toast } from './util.js';
-import { canOperate } from './state.js';
+import { canOperateIn } from './state.js';
+import { confirmManaged, managedBanner } from './managed.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { icon } from './icons.js';
 
@@ -15,13 +16,15 @@ export function openDescribe(kind, namespace, name) {
   const tabId = `describe-${kind}/${namespace}/${name}`;
   if (focusOrBlink(tabId)) return;
   const url = `/api/describe/${kind}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
-  const editable = EDITABLE.has(kind) && canOperate();
+  const editable = EDITABLE.has(kind) && canOperateIn(namespace);
 
   const view = el('pre', { class: 'yaml-box grow', text: 'loading…' });
+  const banner = el('div', { class: 'describe-banner' });
+  let managedBy = null;
   const editor = el('textarea', { class: 'editor-area hidden', spellcheck: 'false' });
   const toolbar = el('div', { class: 'term-toolbar' },
     el('span', { class: 'target-label', text: `${kind} · ${namespace}/${name}` }));
-  const root = el('div', { class: 'describe-root' }, toolbar, view, editor);
+  const root = el('div', { class: 'describe-root' }, toolbar, banner, view, editor);
 
   let editing = false;
 
@@ -44,7 +47,10 @@ export function openDescribe(kind, namespace, name) {
 
   async function load() {
     try {
-      view.textContent = await api(url);
+      const r = await api(`${url}?meta=1`);
+      view.textContent = r.yaml;
+      managedBy = r.managedBy;
+      banner.replaceChildren(...[managedBanner(managedBy)].filter(Boolean));
     } catch (e) {
       view.textContent = `failed to describe ${kind}/${name}: ${e.message}`;
       toast(`describe failed: ${e.message}`, 'error');
@@ -68,6 +74,7 @@ export function openDescribe(kind, namespace, name) {
   }
 
   async function apply() {
+    if (!confirmManaged(managedBy, 'Apply this edit')) return;
     try {
       await api(url, { method: 'PUT', headers: { 'Content-Type': 'text/yaml' }, body: editor.value });
       toast(`applied ${kind}/${name}`, 'info');

@@ -4,13 +4,201 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-10
 
-Fixes every finding of the code review in `CODE_REVIEW.md` and ships a
-redesigned interface. Read **Changed** before upgrading: several defaults are
-now stricter.
+The biggest release so far. TifEra goes from "a shell and logs for any pod"
+to a console you can run a cluster from: it explains why a pod is unhealthy,
+manages workloads and nodes, browses every kind (CRDs included), and walks
+you through fixes with runbooks beside the terminal. Access grows up too:
+single sign-on over OIDC, roles scoped to namespaces, and audit forwarding.
+It also carries every fix from the code review in `CODE_REVIEW.md` and the
+Graphite redesign, which were never released on their own.
+
+**Upgrading from 0.3.x.** Re-apply `deploy/tifera.yaml` or upgrade the chart:
+the ClusterRole gains read access to more kinds plus the rollout, CronJob and
+node verbs (see **Changed**); with old RBAC the new views show the startup
+permission banner and their actions fail with 403. Several defaults are now
+stricter (anonymous viewer off, kubectl console admin-only; see **Changed**).
+Existing users keep their roles and get no namespace grants. Node shell, SSO
+and the audit webhook are all off until you configure them.
+
+### Added
+- **Namespace-scoped roles.** Before, a role applied to the whole cluster:
+  the only way to let a team restart its own pods was to make it Operator
+  everywhere. A user now has a cluster-wide role plus **grants** per
+  namespace pattern (`payments → operator`, `team-* → viewer`; `*` and `?`
+  are wildcards), edited by admins in *Manage users*. A grant only raises the
+  role inside matching namespaces. **Only these namespaces** makes the grants
+  the whole picture: the server drops every other namespace from pods,
+  events, metrics, presence, topology, the palette index, recordings and the
+  action log (per subscriber on `/ws/events`), and refuses cluster-wide
+  surfaces (nodes, the kubectl console, cluster-scoped kinds). Every REST
+  route and WebSocket now checks the role *in the namespace it touches*; the
+  gate checks the highest role held anywhere. Admin stays cluster-wide.
+  `PATCH /api/auth/users/{name}` accepts `grants` and `restrict`.
+- **Single sign-on with OpenID Connect.** Before, every user had to be
+  created by hand in TifEra with a separate password. Set
+  `TIFERA_OIDC_ISSUER`, `TIFERA_OIDC_CLIENT_ID` and `TIFERA_OIDC_CLIENT_SECRET`
+  (Helm `sso.*`) and the sign-in page offers **Sign in with …** (Keycloak,
+  Dex, Okta, Entra ID, Google…). It is the authorization code flow with PKCE;
+  state, nonce and verifier live in a sealed, HMAC-signed cookie scoped to the
+  callback path; the ID token, fetched from the token endpoint over TLS, is
+  checked for issuer, audience, expiry and nonce. `TIFERA_OIDC_ROLES` maps
+  groups to roles (`platform=admin,sre=operator,payments=operator@payments`)
+  at every sign-in, so the IdP stays the source of truth; groups that only
+  map to `…@namespace` grants give a namespace-restricted user. Users that
+  match no rule are refused unless `TIFERA_OIDC_DEFAULT_ROLE` is set. SSO
+  users appear in *Manage users* with an OIDC badge and have no password.
+  A malformed `TIFERA_OIDC_ROLES` or `TIFERA_OIDC_DEFAULT_ROLE` fails startup
+  instead of the first sign-in.
+- **Pod diagnosis.** Before, finding out why a pod was unhealthy meant
+  reading container states, events and exit codes yourself. The pod page now
+  opens with a **Diagnosis** card that names the problem in plain words with
+  a hint: OOMKilled, crash loops with the meaning of the exit code (1, 126,
+  127, 137, 139, 143…), image pull errors (missing tag or image, registry
+  credentials), missing ConfigMaps, Secrets or keys, container start
+  errors, init containers failing or stuck, unschedulable pods with the
+  scheduler's reason (resources, taints, affinity, anti-affinity, unbound
+  PVC), failing
+  readiness/liveness probes, volume mount and sandbox failures, evictions,
+  lost nodes, pods stuck terminating or pending. It re-checks when the pod
+  changes. Each finding offers matching runbooks, and Home's attention rows
+  gain a **Why?** button. `GET /api/diagnose/{ns}/{pod}` (viewer; viewers do
+  not get the application's termination messages).
+- **Workloads.** Before, TifEra only knew pods: restarting a Deployment or
+  rolling one back needed kubectl. A **Workloads** view lists Deployments,
+  StatefulSets, DaemonSets and CronJobs with health, readiness, images and
+  ownership. Each opens a page with live pods, revision history and events,
+  and the actions operators need: **rollout restart**, **scale**,
+  **pause/resume**, **roll back** to any revision (Deployments via their
+  ReplicaSets, StatefulSets and DaemonSets via ControllerRevisions), and for
+  CronJobs **run now**, **suspend** and **resume**. Every action is written to
+  the action log (`workload_<action>`); TifEra's own namespace is admin-only.
+  Routes: `GET /api/workloads`, `GET /api/workloads/{kind}/{ns}/{name}`,
+  `POST /api/workloads/{kind}/{ns}/{name}/{action}`.
+- **Merged workload logs.** A workload's **Logs** button streams every
+  matching pod (up to 12) into one view, each line tagged with its pod's
+  suffix, using the existing per-pod log sockets.
+- **Nodes.** A **Nodes** view shows each node's status, roles, CPU and memory
+  usage against allocatable, pod count, kubelet version and zone; a node page
+  adds conditions, taints, system info, its pods and events. Admins can
+  **cordon**, **uncordon** and **drain** (evictions that respect
+  PodDisruptionBudgets; DaemonSet, mirror and finished pods are skipped, and
+  pods blocked by a PDB are reported, not forced). Routes `GET /api/nodes`,
+  `GET /api/nodes/{name}` (cluster-wide viewer), `POST
+  /api/nodes/{name}/{action}` (admin).
+- **Node shell** (optional, admin-only, off by default). `TIFERA_NODE_SHELL=1`
+  (Helm `nodeShell.enabled`) adds **Node shell** to the node page: TifEra
+  starts a privileged pod pinned to the node, with the host's PID, network
+  and IPC namespaces, in its own namespace, and opens a terminal that enters
+  the host with `nsenter`. The pod mounts no ServiceAccount token, tolerates
+  every taint, has a 4 h hard deadline and is deleted by a reaper about five
+  minutes after its last shell closes. Helm grants the extra pod
+  create/delete Role only when enabled. Image: `TIFERA_NODE_SHELL_IMAGE`
+  (default `busybox:1.36`).
+- **Resource browser.** Before, only a fixed list of kinds was reachable, and
+  custom resources not at all. **Resources** discovers every kind the API
+  server serves, CRDs included (cached 10 minutes, refreshed on a miss), lists
+  objects per namespace with a status column, and opens read-only YAML.
+  Secrets are excluded, as are Pods and Events (they have their own views),
+  Leases and metrics.
+  Built-in kinds are viewer-readable; custom resources need Operator (their
+  contents are unknown), and cluster-scoped kinds need a cluster-wide role.
+  Add read RBAC for your CRDs with Helm `rbac.extraReadResources`.
+- **Pods table.** A sortable, filterable table of every pod (status, ready,
+  restarts, CPU, memory, node, age) with All / Issues / Running / Finished
+  segments, next to the tree inventory.
+- **Runbooks.** Before, the fix for a known problem lived in a wiki tab.
+  Runbooks are step-by-step guides with `{{parameters}}` (`namespace`, `pod`
+  and `container` fill in themselves) shown in a drawer beside the terminal:
+  fill the parameters, then **Paste** or **Run** each step. Four starters
+  ship (crash loops, out of memory, failing probes, DNS and connectivity),
+  diagnosis findings suggest runbooks by tag, and operators edit the library
+  in **Runbooks**. Stored in SQLite on the PVC (`/api/runbooks`, operator).
+- **GitOps and Helm awareness.** Before, editing an object managed by Argo CD
+  or Flux looked like it worked until the next sync silently reverted it.
+  Workload pages, the YAML view and the editor now show who manages an
+  object (Argo CD tracking annotation or instance label, Flux kustomize/helm
+  labels, Helm release annotations, or any `app.kubernetes.io/managed-by`)
+  with a hint, and applying a change to such an object asks first.
+- **Audit forwarding.** Before, the action log lived only in SQLite on the
+  PVC. Every entry is now also written to stdout as one JSON line (logger
+  `tifera.audit`, `TIFERA_AUDIT_STDOUT`, on by default) for your log
+  pipeline, and can be POSTed to a webhook (`TIFERA_AUDIT_WEBHOOK_URL`,
+  `json` or Slack-compatible `slack` format, filtered with
+  `TIFERA_AUDIT_WEBHOOK_ACTIONS`, e.g. `workload_*,node_*`). Delivery runs on
+  a worker thread with a bounded queue and retries, never on the request
+  path; `/metrics` exports `tifera_audit_webhook_total{outcome=sent|failed|dropped}`.
+- **Cluster name and console switcher.** `TIFERA_CLUSTER_NAME` puts the
+  cluster's name in the top bar and the browser tab, and prefixes webhook
+  messages, so prod is never mistaken for staging. `TIFERA_OTHER_CONSOLES`
+  (`name=https://url,…`; Helm `otherConsoles`) lists the TifEra consoles of
+  other clusters in a menu on that name: one in-cluster console per cluster,
+  still no kubeconfig.
+- **Command palette:** Pods, Workloads, Resources, Nodes and Runbooks
+  entries; Deployments, StatefulSets and DaemonSets open their workload page.
+- Helm values `sso.*`, `audit.*`, `nodeShell.*`, `clusterName`,
+  `otherConsoles`, `rbac.allowWorkloadActions`, `rbac.allowNodeActions` and
+  `rbac.extraReadResources`. The OIDC client secret and webhook URL go into a
+  chart-managed `<release>-config` Secret, or reference your own with
+  `sso.existingSecret` / `audit.existingSecret`.
+- Tests for namespace scoping (REST, WebSockets, the event stream), OIDC
+  (role mapping, claims, the callback flow, local-account protection), audit
+  formatting and delivery, every diagnosis rule, workload summaries, history
+  and rollback templates, drain planning, GitOps detection, discovery
+  parsing, the node shell manifest and reaper rule, and runbooks (72 → 138
+  tests).
+- `POST /api/auth/signout-all` and **Sign out everywhere** in the account menu.
+- **Home.** Before, the empty workspace showed a static welcome message. Home
+  now answers "is anything wrong?" without opening a view. It shows a status
+  line with pod and issue counts, then summary cards: pods by health, CPU and
+  memory as a share of allocatable (each with a sparkline since the page
+  opened), and live sessions. Below are Needs attention (failing and
+  not-ready pods, with Logs, Shell and Restart for operators), Live sessions
+  (Join or Open), a namespace table with health and usage, and recent
+  activity (operators; viewers get tips instead). It redraws at most every
+  300 ms, and only while visible.
+- **The inventory panel can be hidden** from the rail. The choice is kept per
+  browser (`tifera.inventoryHidden`).
+- **Vendored Geist and Geist Mono fonts** (variable woff2, SIL OFL 1.1,
+  license in `static/vendor/fonts/`). They are served from the pod like
+  xterm.js, so nothing is fetched at runtime. Python 3.12's MIME table has no
+  `.woff2` entry, so the server now registers `font/woff2`; without it the
+  fonts went out as `text/plain`.
+- Helm values `config.anonymousViewer`, `kubectlMinRole`, `authSecretName`
+  (the auth Role's `resourceNames` now follows it), `sessionTTLSeconds`,
+  `maxSessionsPerUser`, `maxKubectlPerUser`, `actionLogRetentionDays`, and
+  `rbac.allowSecrets`.
+- CI runs ruff, `helm lint`/`helm template`, an RBAC drift check (manifest
+  vs chart vs `REQUIRED_ACCESS`) and a version-consistency check. The release
+  now fails, instead of warning, on any version mismatch. New tests cover
+  route roles, auth failure modes, terminal ownership, fsops argv, masking,
+  the inventory watch and broadcaster resync (19 → 71 tests).
 
 ### Changed
+- **The ClusterRole grows** for the new views. Read (`get`, `list`):
+  ControllerRevisions, PersistentVolumeClaims, PersistentVolumes,
+  ServiceAccounts, ResourceQuotas, LimitRanges, ReplicationControllers, Jobs,
+  CronJobs, Ingresses, IngressClasses, NetworkPolicies,
+  PodDisruptionBudgets, HorizontalPodAutoscalers, StorageClasses and
+  CustomResourceDefinitions. Write: `patch` Deployments, StatefulSets,
+  DaemonSets and CronJobs, `create` Jobs (rollouts and CronJob actions;
+  Helm `rbac.allowWorkloadActions`), `patch` nodes and `create`
+  `pods/eviction` (cordon and drain; `rbac.allowNodeActions`).
+  `REQUIRED_ACCESS`, the manifest and the chart change together, as always.
+- **The rail** gains Pods, Workloads, Nodes and Resources after the
+  inventory, and Runbooks (operators). Restricted users don't see Nodes.
+- **Per-namespace checks in the UI.** Pod and container actions are shown
+  according to the role in that pod's namespace (`canOperateIn(ns)`), so a
+  viewer with an operator grant gets shells, logs and files where the grant
+  applies. The account menu shows the user's grants, and the role chip says
+  SCOPED for restricted users.
+- `GET /api/describe/{kind}/{ns}/{name}?meta=1` returns `{yaml, editable,
+  managedBy}`; without `meta` the response is unchanged.
+  `/api/auth/state` adds `sso` (enabled, label) and `clusterName`;
+  `/api/config` adds `clusterName`, `otherConsoles` and `nodeShell`.
+- Terminal sessions accept a fixed command instead of the shell probe (used
+  by the node shell).
 - **Anonymous "Continue as Viewer" is off by default.** It was always on, so
   anyone who could reach the Service could read workload specs without an
   account. It is now opt-in with `TIFERA_ANONYMOUS_VIEWER=1` (Helm
@@ -75,6 +263,17 @@ now stricter.
   footer.
 
 ### Security
+- **CronJob env values were shown to viewers.** Viewer redaction walked the
+  pod template of Deployments, StatefulSets, DaemonSets and Jobs, but not a
+  CronJob's `jobTemplate`, so a Viewer opening a CronJob's YAML saw its
+  literal env values (often credentials passed as plain env). The CronJob
+  job template is now redacted like the others.
+- **The console switcher only links `http(s)` URLs.** `TIFERA_OTHER_CONSOLES`
+  entries with any other scheme (`javascript:`, `data:`…) are dropped server
+  side, so a bad value cannot turn the menu into script execution.
+- **Node shell pods are protected like TifEra's own pod.** They run in
+  TifEra's namespace, so only admins can open a terminal, files or a debug
+  container in them, and they carry no ServiceAccount token.
 - **A transient error reading the auth Secret reopened first-run setup.**
   Any read failure (API timeout, RBAC hiccup, malformed Secret) left the store
   "not set up". The first visitor could then create an admin, and that write
@@ -186,34 +385,6 @@ now stricter.
   invalid HTML: browsers and screen readers handled the inner shell, logs and
   files actions inconsistently. The actions are now focusable
   `role="button"` elements that respond to Enter and Space.
-
-### Added
-- `POST /api/auth/signout-all` and **Sign out everywhere** in the account menu.
-- **Home.** Before, the empty workspace showed a static welcome message. Home
-  now answers "is anything wrong?" without opening a view. It shows a status
-  line with pod and issue counts, then summary cards: pods by health, CPU and
-  memory as a share of allocatable (each with a sparkline since the page
-  opened), and live sessions. Below are Needs attention (failing and
-  not-ready pods, with Logs, Shell and Restart for operators), Live sessions
-  (Join or Open), a namespace table with health and usage, and recent
-  activity (operators; viewers get tips instead). It redraws at most every
-  300 ms, and only while visible.
-- **The inventory panel can be hidden** from the rail. The choice is kept per
-  browser (`tifera.inventoryHidden`).
-- **Vendored Geist and Geist Mono fonts** (variable woff2, SIL OFL 1.1,
-  license in `static/vendor/fonts/`). They are served from the pod like
-  xterm.js, so nothing is fetched at runtime. Python 3.12's MIME table has no
-  `.woff2` entry, so the server now registers `font/woff2`; without it the
-  fonts went out as `text/plain`.
-- Helm values `config.anonymousViewer`, `kubectlMinRole`, `authSecretName`
-  (the auth Role's `resourceNames` now follows it), `sessionTTLSeconds`,
-  `maxSessionsPerUser`, `maxKubectlPerUser`, `actionLogRetentionDays`, and
-  `rbac.allowSecrets`.
-- CI runs ruff, `helm lint`/`helm template`, an RBAC drift check (manifest
-  vs chart vs `REQUIRED_ACCESS`) and a version-consistency check. The release
-  now fails, instead of warning, on any version mismatch. New tests cover
-  route roles, auth failure modes, terminal ownership, fsops argv, masking,
-  the inventory watch and broadcaster resync (19 → 71 tests).
 
 ## [0.3.5] - 2026-07-22
 
@@ -528,7 +699,8 @@ k3s cluster (v1.36).
   visible banner when the console loses its backend connection, probe
   timeouts hardened in the manifest.
 
-[Unreleased]: https://github.com/stratza/tiferea/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/stratza/tiferea/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/stratza/tiferea/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/stratza/tiferea/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/stratza/tiferea/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/stratza/tiferea/compare/v0.3.2...v0.3.3

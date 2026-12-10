@@ -30,3 +30,13 @@ app: {{ include "tifera.fullname" . }}
 {{- define "tifera.image" -}}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
+
+{{/* otherConsoles list -> "name=url,name=url" (TIFERA_OTHER_CONSOLES). */}}
+{{- define "tifera.otherConsoles" -}}
+{{- $out := list -}}
+{{- range .Values.otherConsoles -}}
+{{- $out = append $out (printf "%s=%s" .name .url) -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+

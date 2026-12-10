@@ -3,7 +3,7 @@
 Browser-based, terminal-first **Kubernetes operations console** ("MobaXterm for K8s").
 Runs as a single pod *inside* the cluster, talks to the K8s API with its own
 ServiceAccount. No agents in target pods, no kubeconfig, no client CLI.
-Repo: `github.com/stratza/tiferea` · MIT · current version **0.3.5**.
+Repo: `github.com/stratza/tiferea` · MIT · current version **0.4.0**.
 Spelling: product is **TifEra**, Python package / image / chart is **`tifera`**, repo dir is `Tiferea`.
 
 ## The two invariants (non-negotiable — PRs violating them are declined)
@@ -13,9 +13,12 @@ Spelling: product is **TifEra**, Python package / image / chart is **`tifera`**,
    "must run inside a Kubernetes cluster … no way to bypass". Never add kubeconfig
    loading, an API-server URL override, a standalone mode or a bypass flag.
    Enforced by `backend/tests/test_incluster.py` and the CI image job.
-2. **Login + roles, enforced server-side.** viewer < operator < admin (`auth.ROLE_LEVEL`).
-   The boundary is `auth_gate` middleware + `_min_role()` for REST and `_ws_user(ws, role)`
-   per WebSocket in `app.py`. UI hiding (`state.js` `canOperate()/isViewer()`) is convenience only.
+2. **Login + roles, enforced server-side.** viewer < operator < admin (`auth.ROLE_LEVEL`),
+   cluster-wide plus optional per-namespace grants (`auth.effective_role(user, ns)`).
+   The boundary is `auth_gate` middleware + `_min_role()` (on the user's *highest* role) for
+   REST, then `_need(request, ns, role)` in every handler that touches a namespace, and
+   `_ws_user(ws, role, namespace=…)` per WebSocket in `app.py`. UI hiding (`state.js`
+   `canOperateIn(ns)/isViewer()`) is convenience only.
    Viewers must never reach shells, files, kubectl, logs, Secrets, the action log or any write.
 
 ## Layout
@@ -23,9 +26,12 @@ Spelling: product is **TifEra**, Python package / image / chart is **`tifera`**,
 ```
 backend/tifera/        Python 3.12, FastAPI + official kubernetes client (no ORM, no extra deps)
   __main__.py          entry: logging, thread excepthook, verify_or_die(), uvicorn
-  app.py   (~1400 L)   ALL routes + WebSockets, auth gate, security headers, lifespan wiring
+  app.py   (~2000 L)   ALL routes + WebSockets, auth gate, security headers, lifespan wiring,
+                       per-subscriber /ws/events filtering (_view_for)
   wsbridge.py uploads.py   byte-bounded thread→WS Outbox; server-side upload byte accounting
-  auth.py              AuthStore: users + HMAC key in k8s Secret `tifera-auth`; scrypt; stateless tokens
+  auth.py              AuthStore: users {role, grants, restrict, source} + HMAC key in k8s Secret
+                       `tifera-auth`; scrypt; stateless tokens; effective_role(); seal()/unseal()
+  oidc.py              OIDC SSO: discovery, PKCE code flow, claim checks, group→role map (TIFERA_OIDC_ROLES)
   config.py            every env var (TIFERA_*) with defaults
   incluster.py         verify_or_die() + REQUIRED_ACCESS + rbac_self_check() (SelfSubjectAccessReview)
   terminal.py          Session/SessionManager: pods/exec PTY, scrollback replay, reconnect grace, idle reaper, sharing
@@ -40,22 +46,35 @@ backend/tifera/        Python 3.12, FastAPI + official kubernetes client (no ORM
   broadcast.py         thread-safe fan-out to /ws/events subscribers
   actionlog.py snippets.py   SQLite on the PVC (DATA_DIR, same db file, separate connections)
   recordings.py debug.py     asciinema .cast index/playback; ephemeral debug containers
+  audit.py             action-log entries → stdout JSON + optional webhook (bounded queue, worker thread)
+  diagnose.py          pure rules: pod JSON + events → findings {code, severity, title, detail, hint}
+  workloads.py         Deployments/StatefulSets/DaemonSets/CronJobs: summarize, history, rollback, act()
+  nodes.py             node summaries, cordon, PDB-aware drain (evictions)
+  nodeshell.py         opt-in privileged node-shell pods in TifEra's ns + reaper
+  browse.py            API discovery (CRDs too, 10-min cache) + raw list/get for the resource browser
+  gitops.py            managed_by(obj): Argo CD / Flux / Helm / managed-by label detection
+  runbooks.py          RunbookStore (SQLite, same db), starters seeded once, {{param}} fill
 backend/static/        frontend: vanilla ES modules, NO build step, vendored xterm.js + Geist fonts in vendor/
   js/app.js            bootstrap: initAuth(boot) → boot(user) wires views, then state.connect()
   js/state.js          global state from /ws/events, on()/off() event bus, role helpers
   js/tabs.js           tab manager + split panes; each view module exports open*();
                        Home is a state here (showHome/isHomeVisible/onViewChange), not a tab
   js/dashboard.js      Home page; js/icons.js line icons; js/pods.js shared pod-health helpers
+  js/workloads.js nodes.js browser.js podstable.js runbooks.js   0.4.0 full-page views
+  js/diagnosis.js managed.js   pod diagnosis card; GitOps banner + confirm-before-apply
   css/app.css          "Graphite" design tokens (dark/light) + every component style
 backend/tests/         pytest, no cluster needed (auth tokens, parsing, presence, stores, in-cluster refusal)
 deploy/tifera.yaml     single-file manifest (Namespace, SA, ClusterRole, Role for auth Secret, PVC, Deployment, Service)
-deploy/helm/tifera/    Helm chart, same contract; values: config.*, persistence.*, rbac.*, networkPolicy.*
+deploy/helm/tifera/    Helm chart, same contract; values: config.*, persistence.*, rbac.*, networkPolicy.*,
+                       sso.*, audit.*, nodeShell.*, clusterName, otherConsoles (+ config-secret.yaml)
 .github/workflows/     ci.yml (tests + JS check + image refusal test), release.yml (tag vX.Y.Z → GHCR image+chart+release)
 ```
 
 Main channels: `/ws/events` (hello snapshot then deltas: pod, presence, metrics, rbac, editor),
 `/ws/terminal/{ns}/{pod}/{container}` (binary = tty bytes, text = JSON control),
-`/ws/kubectl`, `/ws/logs/{ns}/{pod}/{container}`. REST under `/api/*`; `/healthz`, `/readyz`, `/metrics` are open.
+`/ws/kubectl`, `/ws/logs/{ns}/{pod}/{container}`. REST under `/api/*`; `/healthz`, `/readyz`, `/metrics`
+and `/api/auth/oidc/login|callback` are open. 0.4.0 REST: `/api/diagnose`, `/api/workloads`,
+`/api/nodes` (POST = admin), `/api/browse/kinds|list|object`, `/api/runbooks`.
 
 ## Commands
 
@@ -80,9 +99,11 @@ The app cannot be "run" locally for a smoke test; only unit tests + syntax check
 - **RBAC changes come in threes:** ClusterRole in `deploy/tifera.yaml`, `deploy/helm/tifera/templates/rbac.yaml`,
   and `incluster.py::REQUIRED_ACCESS`. WebSocket exec needs `get pods/exec`, SPDY needs `create`.
   `.github/scripts/check_rbac.py` fails CI on drift.
-- **New route/WS ⇒ decide its role.** REST: add to `_VIEWER_GET` only if truly non-sensitive,
-  otherwise it defaults to operator; `/api/auth/users*` is admin. WS: call `_ws_user(ws, "<role>")`
-  and `_origin_ok(ws)` before `accept()`.
+- **New route/WS ⇒ decide its role.** REST: add to `_VIEWER_GET`/`_VIEWER_GET_PREFIXES` only if
+  truly non-sensitive, otherwise it defaults to operator; `/api/auth/users*` and non-GET
+  `/api/nodes/*` are admin. Then check the role *in the namespace* with `_need(...)`
+  (cluster-wide data: `_need_cluster`), and filter lists with `_sees`. WS: `_origin_ok(ws)` and
+  `_ws_user(ws, "<role>", namespace=…)` before `accept()`. Add it to `EXPECTED_ROLES`/`EXPECTED_WS`.
 - **Never expose Secret values** — names only; `resources.mask_secret`; Secrets not editable.
 - **Frontend stays dependency-free**: no npm, no CDN (CSP `default-src 'self'`), build DOM with `util.el()`.
 - **Views opened/closed repeatedly must `off()` their `on()` handlers** on tab close (0.3.5 leak fix).

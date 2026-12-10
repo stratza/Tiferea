@@ -6,8 +6,9 @@
 #     → http://localhost:8080
 #
 # Auth: TifEra requires login (first-run admin -> stored in the tifera-auth
-# Secret; roles Admin/Operator/Viewer enforced server-side; anonymous viewing
-# and an operator-level kubectl console are opt-in, see the env below). It
+# Secret; roles Admin/Operator/Viewer, cluster-wide or per namespace, enforced
+# server-side; single sign-on, anonymous viewing and an operator-level kubectl
+# console are opt-in, see the env below). It
 # terminates no TLS, so keep the Service ClusterIP + port-forward or front it
 # with a TLS proxy, and consider the sample NetworkPolicy at the bottom.
 apiVersion: v1
@@ -49,6 +50,52 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets"]
     verbs: ["update"]
+  # Workload pages, revision history, CronJobs and the read-only resource
+  # browser. Add get/list rules here for custom resources to browse.
+  - apiGroups: ["apps"]
+    resources: ["controllerrevisions"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "persistentvolumes", "serviceaccounts",
+                "resourcequotas", "limitranges", "replicationcontrollers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "ingressclasses", "networkpolicies"]
+    verbs: ["get", "list"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list"]
+  # Rollout restart / scale / pause / undo and CronJob suspend (patch);
+  # CronJob "run now" creates a Job. Remove to disable workload actions.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["patch"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+  # Node cordon/uncordon and drain via the Eviction API (honours
+  # PodDisruptionBudgets; admin-only in the UI). Remove to disable.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
   # WebSocket clients open exec with GET (verb "get"); SPDY clients like
   # kubectl use POST (verb "create"). Both are needed. No pods/attach or
   # pods/portforward: nothing uses them, and port-forward to any pod is a
@@ -168,7 +215,7 @@ spec:
         - name: tifera
           # Local/source build. For a published release use the pinned
           # manifest from GitHub Releases (image ghcr.io/<owner>/tifera:<ver>).
-          image: tifera:0.3.5
+          image: tifera:0.4.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -193,6 +240,32 @@ spec:
             # - name: TIFERA_KUBECTL_MIN_ROLE   # kubectl console runs as this
             #   value: operator                 # ServiceAccount; default admin
             # - name: TIFERA_RECORD_SESSIONS
+            #   value: "1"
+            # - name: TIFERA_CLUSTER_NAME      # shown in the top bar and tab title
+            #   value: prod-eu-1
+            # - name: TIFERA_OTHER_CONSOLES    # top-bar switcher to other clusters
+            #   value: "prod-us=https://tifera.prod-us.example.com,staging=https://tifera.staging.example.com"
+            # - name: TIFERA_AUDIT_WEBHOOK_URL # copy each action-log entry here
+            #   valueFrom:                     # (stdout JSON is on by default)
+            #     secretKeyRef: {name: tifera-config, key: webhook-url}
+            # Single sign-on (OIDC); register redirect URL
+            # https://<host>/api/auth/oidc/callback at your IdP:
+            # - name: TIFERA_OIDC_ISSUER
+            #   value: https://keycloak.example.com/realms/ops
+            # - name: TIFERA_OIDC_CLIENT_ID
+            #   value: tifera
+            # - name: TIFERA_OIDC_CLIENT_SECRET
+            #   valueFrom:
+            #     secretKeyRef: {name: tifera-config, key: client-secret}
+            # - name: TIFERA_OIDC_REDIRECT_URL
+            #   value: https://tifera.example.com/api/auth/oidc/callback
+            # - name: TIFERA_OIDC_ROLES        # group=role, or role@namespace-pattern
+            #   value: "platform=admin,sre=operator,payments=operator@payments"
+            # Node shell (admin root shell on a node via a privileged pod) also
+            # needs a Role granting create/delete on pods in this namespace and
+            # a namespace that admits privileged pods - the Helm chart's
+            # nodeShell.enabled sets both up:
+            # - name: TIFERA_NODE_SHELL
             #   value: "1"
           livenessProbe:
             httpGet:

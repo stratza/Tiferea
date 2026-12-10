@@ -4,7 +4,7 @@
 // Containers render as chips; presence, join-shared, bulk-select all live here.
 
 import { $, api, el, fmtAge, qsClient, sessionLabel, toast } from './util.js';
-import { canOperate, isMine, isSelfPod, on, state } from './state.js';
+import { canOperateIn, isMine, isSelfPod, on, state } from './state.js';
 import { joinSession, openTerminal } from './terminal.js';
 import { openLogs } from './logsview.js';
 import { openFiles } from './files.js';
@@ -140,7 +140,7 @@ function containerChip(p, c) {
   const target = `${p.namespace}/${p.name}/${c.name}`;
   const sessions = state.presence.get(target) || [];
   const shared = sessions.find((x) => x.shared && !isMine(x));
-  const op = canOperate();
+  const op = canOperateIn(p.namespace);
   // Viewers get a static chip (no shell/logs/files/join).
   // Spans, not buttons: they sit inside the chip <button>, and nested buttons are invalid.
   const act = (ico, title, fn) => el('span', {
@@ -169,7 +169,7 @@ function containerChip(p, c) {
 
 function podCard(p) {
   const self = isSelfPod(p.namespace, p.name);
-  const check = canOperate() ? el('input', {
+  const check = canOperateIn(p.namespace) ? el('input', {
     type: 'checkbox', class: 'pod-check', title: 'Select for bulk actions',
     checked: selected.has(p.uid) || null,
     onclick: (e) => {
