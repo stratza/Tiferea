@@ -43,7 +43,10 @@ backend/tifera/        Python 3.12, FastAPI + official kubernetes client (no ORM
 backend/static/        frontend: vanilla ES modules, NO build step, vendored xterm.js + Geist fonts in vendor/
   js/app.js            bootstrap: initAuth(boot) → boot(user) wires views, then state.connect()
   js/state.js          global state from /ws/events, on()/off() event bus, role helpers
-  js/tabs.js           tab manager + split panes; each view module exports open*()
+  js/tabs.js           tab manager + split panes; each view module exports open*();
+                       Home is a state here (showHome/isHomeVisible/onViewChange), not a tab
+  js/dashboard.js      Home page; js/icons.js line icons; js/pods.js shared pod-health helpers
+  css/app.css          "Graphite" design tokens (dark/light) + every component style
 backend/tests/         pytest, no cluster needed (auth tokens, parsing, presence, stores, in-cluster refusal)
 deploy/tifera.yaml     single-file manifest (Namespace, SA, ClusterRole, Role for auth Secret, PVC, Deployment, Service)
 deploy/helm/tifera/    Helm chart, same contract; values: config.*, persistence.*, rbac.*, networkPolicy.*
@@ -102,13 +105,16 @@ Use the `/release` skill in `.claude/skills/release`.
 
 ## Known drift / gotchas
 
-- `CODE_REVIEW.md` (review of 0.3.5) — all 27 findings addressed in the Unreleased changes;
-  see CHANGELOG. Security-relevant defaults: anonymous viewer OFF, kubectl console admin-only,
+- `CODE_REVIEW.md` (review of 0.3.5) — all 27 findings fixed in `0d898d8` (unreleased);
+  see CHANGELOG. The UI redesign ("Graphite", from the G2 mockups) landed in `175854c`. Security-relevant defaults: anonymous viewer OFF, kubectl console admin-only,
   TifEra's own pods/namespace admin-only, viewers get redacted ConfigMap data/env values.
 - Terminal sessions are owned by the authenticated username (not the browser clientId).
 - `TIFERA_LISTEN_PORT`, not `TIFERA_PORT`: kubelet injects `TIFERA_PORT=tcp://…` for a Service named `tifera`.
 - Pod runs as UID/GID 65532 (`tifera` user), read-only rootfs, `HOME=/tmp`, writable data only on `/data` PVC.
 - Single replica (RWO PVC). Auth state is in the `tifera-auth` Secret, not on disk.
 - Dev machine is Windows; `ptyprocess`/kubeshell is Linux-only (imported lazily so tests still import).
+- Python 3.12's MIME table lacks `.woff2`; `app.py` registers `font/woff2` for the vendored fonts.
+  Check `mimetypes.guess_type` before vendoring any other new static file type.
+- Commits and PRs carry no `Co-Authored-By`/Claude attribution (owner's rule).
 
 More detail per area lives in `.claude/rules/` (auto-loaded when touching matching paths).

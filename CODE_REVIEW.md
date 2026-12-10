@@ -3,7 +3,7 @@
 **Scope:** the whole repository at commit `449da33`: `backend/tifera` (all modules), `backend/static` (frontend), `backend/tests`, `deploy/` (manifest and Helm chart), the `Dockerfile` and `.github/workflows`.
 **Method:** I read the code by hand against the project's own invariants and threat model (`CONTRIBUTING.md`, `SECURITY.md`). Each finding has a concrete scenario. Unless a finding says otherwise, it was verified by reading the code, not by running against a cluster. The unit tests could not run on this machine because the dependencies are not installed.
 **Date:** 2026-12-10
-**Status:** all 27 findings are addressed in the working tree (see `CHANGELOG.md`, `## [Unreleased]`). The fixes are verified by unit tests, ruff and the JS syntax check. They have not yet been tested on a cluster. For #2 the chosen fix is: kubectl console admin-only by default (`TIFERA_KUBECTL_MIN_ROLE`), and TifEra's own pods, namespace and recordings admin-only. The signing key still lives in `tifera-auth`.
+**Status:** all 27 findings are fixed in commit `0d898d8` on `main`, not yet released (see `CHANGELOG.md`, `## [Unreleased]`). The fixes are verified by unit tests, ruff, the JS syntax check and CI (helm lint, RBAC drift check, image refusal test). They have not yet been tested on a cluster. For #2 the chosen fix is: kubectl console admin-only by default (`TIFERA_KUBECTL_MIN_ROLE`), and TifEra's own pods, namespace and recordings admin-only. The signing key still lives in `tifera-auth`.
 
 Severity scale:
 - **Critical / High:** breaks a documented security boundary, or can take the console down.
