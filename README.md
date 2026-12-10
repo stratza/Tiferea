@@ -182,12 +182,31 @@ Every user has a cluster-wide role, and admins can add **grants** in *Manage use
 <details>
 <summary><b>🛰️ Air-gapped install</b></summary>
 
-At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in); only the build and image distribution need internet.
+At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in). [`deploy/tifera-airgap.sh`](deploy/tifera-airgap.sh), also attached to every release, carries everything else across the gap in one archive.
 
-1. **Build** on a connected machine: `docker build -t tifera:0.4.0 backend` (kubectl is pinned and checksum-verified; for another version pass `KUBECTL_VERSION` plus `KUBECTL_SHA256_AMD64`/`KUBECTL_SHA256_ARM64`; `docker buildx --platform ...` for other arches).
-2. **Move it in** - push to an internal registry, or `docker save … | ` copy `| sudo k3s ctr images import …` (or `kind load image-archive`).
-3. **Mirror the runtime image** - the debug container and the optional node shell (both default `busybox:1.36`); mirror it and set `TIFERA_DEBUG_IMAGE` / Helm `config.debugImage` (and `nodeShell.image`), or skip them.
-4. **Deploy** with the image rewritten: `sed 's#image: tifera:0.4.0#image: registry.internal/tifera:0.4.0#' deploy/tifera.yaml | kubectl apply -f -`, or Helm `--set image.repository=…,image.tag=0.4.0`.
+**1. On a machine with internet access** (docker, podman or skopeo):
+
+```sh
+curl -fsSLO https://github.com/stratza/tiferea/releases/download/v0.4.0/tifera-airgap.sh
+bash tifera-airgap.sh bundle                       # add --platform linux/arm64, or linux/amd64,linux/arm64
+# -> tifera-airgap-0.4.0-linux-amd64.tar.gz (+ .sha256)
+```
+
+The bundle holds the TifEra image, the helper image for debug containers and the node shell (`busybox:1.36`), the manifest, the Helm chart, the script and `SHA256SUMS`. From a checkout, `deploy/tifera-airgap.sh bundle --build` builds the image instead of pulling it.
+
+**2. Inside the air gap**, with kubectl (or helm) and a registry:
+
+```sh
+sha256sum -c tifera-airgap-0.4.0-linux-amd64.tar.gz.sha256
+tar xzf tifera-airgap-0.4.0-linux-amd64.tar.gz && cd tifera-airgap-0.4.0-linux-amd64
+./tifera-airgap.sh up --registry registry.internal:5000            # verify + push + apply the manifest
+./tifera-airgap.sh up --registry harbor.corp/ops --helm -f my-values.yaml   # or the Helm chart
+./tifera-airgap.sh up --import k3s                                  # no registry: import into this node
+```
+
+`up` runs `verify` (checksums), `load` (push to the registry with docker/podman/skopeo, `--insecure` for plain HTTP, or `--import k3s|containerd|kind|k3d|minikube|docker`) and `install` (rewrites the image references, points `TIFERA_DEBUG_IMAGE`/`TIFERA_NODE_SHELL_IMAGE` at the mirrored helper, applies and waits for the rollout). Each step also runs on its own; `install --dry-run` prints what would be applied, and `./tifera-airgap.sh help` lists every option. It warns when the cluster has no default StorageClass or runs nodes of another architecture than the bundle.
+
+<sub>By hand instead: `docker save` the image and `busybox:1.36`, load or push them inside, then `sed 's#image: tifera:0.4.0#image: registry.internal/tifera:0.4.0#' deploy/tifera.yaml | kubectl apply -f -` (Helm: `--set image.repository=…,image.tag=0.4.0,config.debugImage=…`).</sub>
 </details>
 
 <details>

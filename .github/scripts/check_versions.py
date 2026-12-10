@@ -27,6 +27,7 @@ def main() -> int:
         "Chart.yaml appVersion": _one("deploy/helm/tifera/Chart.yaml",
                                       r"^appVersion:\s*\"?([^\s\"]+)"),
         "deploy/tifera.yaml image": _one("deploy/tifera.yaml", r"^\s+image: tifera:(\S+)"),
+        "deploy/tifera-airgap.sh": _one("deploy/tifera-airgap.sh", r'^DEFAULT_VERSION="([^"]+)"'),
         "README badge": _one("README.md", r"badge/version-([0-9][^-]*)-"),
     }
     expected = sys.argv[1] if len(sys.argv) > 1 else versions["backend/tifera/__init__.py"]

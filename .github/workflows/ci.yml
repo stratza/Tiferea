@@ -27,7 +27,7 @@ jobs:
           for f in backend/static/js/*.js; do
             node --input-type=module --check < "$f" || { echo "FAIL $f"; exit 1; }
           done
-      - name: Versions agree (__init__, Chart, manifest, README)
+      - name: Versions agree (__init__, Chart, manifest, air-gap script, README)
         run: python .github/scripts/check_versions.py
 
   deploy:
@@ -57,6 +57,17 @@ jobs:
         run: python .github/scripts/check_rbac.py deploy/tifera.yaml /tmp/chart.yaml
         env:
           PYTHONPATH: backend
+      - name: Air-gap script lints and renders
+        run: |
+          shellcheck deploy/tifera-airgap.sh
+          out=$(deploy/tifera-airgap.sh render --manifest deploy/tifera.yaml \
+                  --image reg.local:5000/tifera:1.2.3 --helper reg.local:5000/busybox:1.36)
+          grep -q '^          image: reg.local:5000/tifera:1.2.3$' <<<"$out"
+          grep -q 'value: "reg.local:5000/busybox:1.36"' <<<"$out"
+          # The default helper image injects nothing: output == input.
+          deploy/tifera-airgap.sh render --manifest deploy/tifera.yaml \
+            --image "$(grep -oE 'tifera:[0-9][^[:space:]]*' deploy/tifera.yaml | head -n1)" \
+            | diff - deploy/tifera.yaml
 
   image:
     runs-on: ubuntu-latest
@@ -73,3 +84,23 @@ jobs:
           cat out.log
           test "$code" -ne 0
           grep -q "must run inside a Kubernetes cluster" out.log
+      - name: Air-gap bundle, verify and push to a registry
+        run: |
+          V=$(deploy/tifera-airgap.sh version)
+          docker run -d --name registry -p 5000:5000 registry:2
+          deploy/tifera-airgap.sh bundle --image tifera:ci --no-pull --out /tmp/ag
+          (cd /tmp/ag && sha256sum -c "tifera-airgap-$V-linux-amd64.tar.gz.sha256")
+          tar xzf "/tmp/ag/tifera-airgap-$V-linux-amd64.tar.gz" -C /tmp/ag
+          B="/tmp/ag/tifera-airgap-$V-linux-amd64"
+          "$B/tifera-airgap.sh" verify
+          "$B/tifera-airgap.sh" load --registry localhost:5000/ops
+          curl -fsS localhost:5000/v2/ops/tifera/tags/list | grep -q '"ci"'
+          curl -fsS localhost:5000/v2/ops/busybox/tags/list | grep -q '"1.36"'
+          if command -v skopeo >/dev/null; then
+            "$B/tifera-airgap.sh" load --registry localhost:5000/sk --tool skopeo --insecure
+            curl -fsS localhost:5000/v2/sk/tifera/tags/list | grep -q '"ci"'
+          fi
+          "$B/tifera-airgap.sh" install --registry localhost:5000/ops --dry-run \
+            | grep -q '^          image: localhost:5000/ops/tifera:ci$'
+          echo tampered >> "$B/manifests/tifera.yaml"
+          if "$B/tifera-airgap.sh" verify; then echo "verify must fail on a modified file"; exit 1; fi

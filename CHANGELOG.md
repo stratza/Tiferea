@@ -4,7 +4,7 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] - 2026-12-10
+## [0.4.0] - 2026-12-11
 
 The biggest release so far. TifEra goes from "a shell and logs for any pod"
 to a console you can run a cluster from: it explains why a pod is unhealthy,
@@ -135,6 +135,24 @@ and the audit webhook are all off until you configure them.
   (`name=https://url,…`; Helm `otherConsoles`) lists the TifEra consoles of
   other clusters in a menu on that name: one in-cluster console per cluster,
   still no kubeconfig.
+- **Air-gapped installer, `deploy/tifera-airgap.sh`** (also a release
+  asset). Before, an offline install was a page of manual steps (save the
+  image, remember the busybox helper, rewrite the manifest, set the debug
+  image) where a missed step only showed up later as an ImagePullBackOff.
+  `bundle` runs on a connected machine with docker, podman or skopeo: it
+  pulls (or `--build`s) the TifEra image and the helper image for debug
+  containers and the node shell, per platform (`linux/amd64`,
+  `linux/arm64`), and packs them with the manifest, the Helm chart, the
+  script and `SHA256SUMS` into one archive. Inside the air gap, `up` runs
+  `verify` (checksums), `load` (push to a registry, `--insecure` for plain
+  HTTP, or `--import` into k3s, containerd, kind, k3d, minikube or docker)
+  and `install` (manifest or `--helm`, image references rewritten,
+  `TIFERA_DEBUG_IMAGE`/`TIFERA_NODE_SHELL_IMAGE` pointed at the mirrored
+  helper, rollout awaited). It warns about a missing default StorageClass or
+  nodes of another architecture, has `install --dry-run`, and runs on bash
+  3.2 (macOS). CI builds a bundle from the CI image, pushes it to a local
+  registry with docker and skopeo, and checks that a modified file fails
+  `verify`.
 - **Command palette:** Pods, Workloads, Resources, Nodes and Runbooks
   entries; Deployments, StatefulSets and DaemonSets open their workload page.
 - Helm values `sso.*`, `audit.*`, `nodeShell.*`, `clusterName`,

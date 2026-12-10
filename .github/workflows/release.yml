@@ -141,6 +141,8 @@ jobs:
             echo '```'
             echo ""
             echo "Image: \`${{ steps.vars.outputs.image }}:$V\` (linux/amd64, linux/arm64)"
+            echo ""
+            echo "Air-gapped: download \`tifera-airgap.sh\`, run \`bash tifera-airgap.sh bundle\` on a connected machine, carry the archive in and run \`./tifera-airgap.sh up --registry <your registry>\` from it."
           } >> dist/notes.md
 
       - name: Create GitHub Release
@@ -153,3 +155,4 @@ jobs:
           files: |
             dist/tifera-${{ steps.vars.outputs.version }}.yaml
             dist/tifera-${{ steps.vars.outputs.version }}.tgz
+            deploy/tifera-airgap.sh
