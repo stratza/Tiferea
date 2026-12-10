@@ -27,8 +27,9 @@ TifEra requires **login**, with role-based access enforced server-side:
   power.
 - Anonymous "Continue as Viewer" is **off** unless `TIFERA_ANONYMOUS_VIEWER=1`.
 - Sessions are revocable: sign-out revokes the token. A password change,
-  **Sign out all**, a role change or removing the user invalidates all of
-  that user's tokens. Open consoles notice within 15 s and disconnect.
+  **Sign out everywhere** (account menu), a role change or removing the
+  user invalidates all of that user's tokens. Open consoles notice within
+  15 s and disconnect.
 - Failed sign-ins are throttled per IP and per username. Password hashing
   runs off the event loop with bounded concurrency, and unknown usernames
   cost the same hash as real ones.

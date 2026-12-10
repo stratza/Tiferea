@@ -31,12 +31,17 @@ Two invariants define it:
 > [!IMPORTANT]
 > TifEra terminates no TLS - keep the Service ClusterIP (`kubectl port-forward`) or front it with a TLS proxy. See [SECURITY.md](SECURITY.md).
 
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="TifEra Home: pod health, CPU and memory, pods that need attention, live sessions, namespaces and recent activity" width="100%" />
+</p>
+
 ---
 
 ## 💎 Features
 
 | | | |
 |:---:|:---|:---|
+| 🏠 | **Home** | At-a-glance health: pods by status, CPU/memory vs allocatable, pods that need attention with one-click logs/shell/restart, live sessions, namespaces, recent activity |
 | ⌨ | **Shell** | One-click PTY (xterm.js) into any container; tabs + split panes, reconnect-with-replay, debug container for distroless |
 | 📂 | **Files** | Browse, drag-drop upload, download (dirs as tar.gz), edit/rename/chmod - all over exec, no agent |
 | 📜 | **Logs** | Live follow with filter & highlighting, previous-instance, merged multi-container |
@@ -49,6 +54,17 @@ Two invariants define it:
 | 🧾 | **Accountability** | Action log (JSONL export) + optional session recording with in-browser playback |
 | 🛠 | **Tools** | Pod restart, bulk actions, YAML edit & apply (Secrets masked), events, snippets, broadcast input |
 | ⚙️ | **Settings** | Dark and light themes, font size, workspace persistence, resizable and hideable inventory |
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/workspace.png" alt="Split panes: live logs of a crashing pod next to a shell in its caller" /></td>
+    <td width="50%"><img src="docs/screenshots/pod-light.png" alt="Pod page in the light theme: containers with usage vs requests and limits, events" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Logs and a shell side by side</sub></td>
+    <td align="center"><sub>Pod page, light theme</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -122,10 +138,12 @@ At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in); only
 backend/tifera/   Python 3.12 backend (FastAPI + official kubernetes client)
                   auth · terminal · kubeshell · fsops · inventory · metrics ·
                   topology · resources · recordings · logs · presence ·
-                  actionlog · snippets · debug · incluster · app
+                  broadcast · wsbridge · uploads · actionlog · snippets ·
+                  debug · incluster · app
 backend/static/   frontend: dependency-free ES modules + vendored xterm.js and Geist fonts
 backend/tests/    unit tests incl. the outside-cluster refusal test
 deploy/           single-file manifest + Helm chart
+docs/screenshots/ images used by this README
 ```
 </details>
 

@@ -23,6 +23,7 @@ backend/static/      frontend - dependency-free ES modules + vendored xterm.js a
 backend/tests/       pytest suite (no cluster required)
 deploy/tifera.yaml   single-file deployment manifest
 deploy/helm/tifera   Helm chart (same contract, configurable)
+docs/screenshots/    README images
 ```
 
 ## Development setup
@@ -105,6 +106,11 @@ on the node.
 - **Frontend stays dependency-free.** Vanilla ES modules, no build step,
   no CDN loads (CSP is `default-src 'self'`); vendor new libraries into
   `static/vendor/` only with good reason.
+- **Follow the design system.** Colours, type and spacing come from the CSS
+  variables at the top of `static/css/app.css` (dark and light themes),
+  icons from `static/js/icons.js`, pod health from `static/js/pods.js`.
+  No emoji, no hard-coded colours. UI changes should come with screenshots
+  in both themes.
 - **Tests:** pure-logic changes need a unit test in `backend/tests`
   (no cluster required there). Cluster-dependent behaviour should at least
   document a manual verification path in the PR.
