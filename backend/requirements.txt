@@ -1,4 +1,4 @@
-fastapi>=0.115
+fastapi>=0.165.2
 uvicorn[standard]>=0.30
 kubernetes>=29.0
 PyYAML>=6.0
