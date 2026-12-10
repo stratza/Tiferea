@@ -9,6 +9,8 @@ import { joinSession, openTerminal } from './terminal.js';
 import { openLogs } from './logsview.js';
 import { openFiles } from './files.js';
 import { openPod } from './podpanel.js';
+import { icon } from './icons.js';
+import { healthTone, isFinished, isIssue, isRunning } from './pods.js';
 
 let filter = '';
 let statusFilter = localStorage.getItem('tifera.statusFilter') || 'all';
@@ -34,29 +36,7 @@ function schedule() {
   setTimeout(() => { pending = false; render(); }, 150);
 }
 
-// -- pod classification --------------------------------------------------
-
-function isRunning(p) {
-  return p.phase === 'Running' && p.containers.every((c) => c.ready);
-}
-
-function isIssue(p) {
-  const r = (p.reason || p.phase || '').toLowerCase();
-  if (p.phase === 'Failed' || r.includes('crash') || r.includes('error') ||
-      r.includes('backoff')) return true;
-  return p.phase === 'Running' && !p.containers.every((c) => c.ready);
-}
-
-// Finished / inaccessible: completed jobs, helm hooks (Succeeded), evictions -
-// nothing you can shell into or act on.
-function isFinished(p) {
-  const r = (p.reason || '').toLowerCase();
-  if (p.phase === 'Succeeded') return true;
-  if (r === 'evicted' || r === 'completed') return true;
-  const running = p.containers.some((c) => c.state === 'running');
-  return !running && p.containers.length > 0
-    && p.containers.every((c) => c.state === 'Completed');
-}
+// -- filtering -----------------------------------------------------------
 
 function podMatches(p) {
   if (!filter) return true;
@@ -75,12 +55,7 @@ function visible(p) {
 }
 
 function phaseClass(p) {
-  const r = (p.reason || p.phase || '').toLowerCase();
-  if (r.includes('crash') || r.includes('error') || r.includes('backoff') ||
-      p.phase === 'Failed') return 'st-bad';
-  if (r === 'terminating' || p.phase === 'Succeeded' || r === 'completed') return 'st-done';
-  if (isRunning(p)) return 'st-ok';
-  return 'st-warn';
+  return `st-${healthTone(p)}`;
 }
 
 // -- bulk actions --------------------------------------------------------
@@ -121,9 +96,9 @@ function renderBulkBar() {
   bar.classList.remove('hidden');
   bar.replaceChildren(
     el('span', { class: 'bulk-count', text: `${selected.size} selected` }),
-    el('button', { class: 'danger', text: '🔄 Restart', onclick: bulkRestart }),
-    el('button', { text: '⌨ Shells', onclick: bulkShells }),
-    el('button', { text: 'Clear', onclick: clearSelection }));
+    el('button', { onclick: bulkShells }, icon('terminal', 14), 'Open shells'),
+    el('button', { class: 'danger', onclick: bulkRestart }, icon('restart', 14), 'Restart'),
+    el('button', { class: 'ghost', onclick: clearSelection }, 'Clear'));
 }
 
 // -- controls ------------------------------------------------------------
@@ -133,6 +108,7 @@ function setStatus(v) {
   localStorage.setItem('tifera.statusFilter', v);
   render();
 }
+export function setStatusFilter(v) { setStatus(v); }
 function toggleFinished() {
   hideFinished = !hideFinished;
   localStorage.setItem('tifera.hideFinished', hideFinished ? '1' : '0');
@@ -151,10 +127,10 @@ function renderControls(counts) {
       seg('running', 'Running', counts.running),
       seg('issues', 'Issues', counts.issues)),
     el('button', {
-      class: `inv-toggle ${hideFinished ? 'active' : ''}`,
+      class: 'inv-toggle', 'aria-pressed': String(hideFinished),
       title: 'Hide completed jobs, helm hooks and evicted pods',
       onclick: toggleFinished,
-    }, hideFinished ? '◉ Hiding finished' : '○ Show finished',
+    }, el('span', { class: 'switch' }), 'Hide finished pods',
     counts.finished ? el('span', { class: 'seg-count', text: String(counts.finished) }) : null));
 }
 
@@ -166,11 +142,17 @@ function containerChip(p, c) {
   const shared = sessions.find((x) => x.shared && !isMine(x));
   const op = canOperate();
   // Viewers get a static chip (no shell/logs/files/join).
+  // Spans, not buttons: they sit inside the chip <button>, and nested buttons are invalid.
+  const act = (ico, title, fn) => el('span', {
+    class: 'chip-act', role: 'button', tabindex: '0', title, 'aria-label': title,
+    onclick: (e) => { e.stopPropagation(); fn(); },
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn(); } },
+  }, icon(ico, 13));
   const actions = op ? el('span', { class: 'chip-actions' },
-    el('button', { title: 'Logs', onclick: (e) => { e.stopPropagation(); openLogs(p.namespace, p.name, [c.name]); } }, '📜'),
-    el('button', { title: 'Files', onclick: (e) => { e.stopPropagation(); openFiles(p.namespace, p.name, c.name); } }, '📁'),
-    shared ? el('button', { class: 'chip-join', title: `Join ${sessionLabel(shared)}'s shared session`,
-                            onclick: (e) => { e.stopPropagation(); joinSession(p.namespace, p.name, c.name, shared.sessionId, sessionLabel(shared)); } }, '🔗') : null) : null;
+    act('logs', `Logs of ${c.name}`, () => openLogs(p.namespace, p.name, [c.name])),
+    act('folder', `Files in ${c.name}`, () => openFiles(p.namespace, p.name, c.name)),
+    shared ? act('link', `Join ${sessionLabel(shared)}'s shared session`,
+      () => joinSession(p.namespace, p.name, c.name, shared.sessionId, sessionLabel(shared))) : null) : null;
   return el(op ? 'button' : 'span', {
     class: `ctr-chip state-${c.state} ${op ? '' : 'readonly'}`,
     title: op ? `${c.name} · ${c.state}${c.ready ? '' : ' (not ready)'} - click to open a shell`
@@ -196,15 +178,16 @@ function podCard(p) {
       renderBulkBar();
     },
   }) : null;
+  const tone = healthTone(p);
   return el('div', { class: 'pod-card' },
     el('div', { class: 'pod-line' },
       check,
       el('span', { class: `dot ${phaseClass(p)}`, title: p.reason || p.phase }),
-      el('button', { class: 'pod-name', text: p.name, title: 'Pod details',
+      el('button', { class: 'pod-name', text: p.name, title: `${p.name} - pod details`,
                      onclick: () => openPod(p) }),
       self ? el('span', { class: 'self-badge', title: 'The TifEra console pod', text: 'console' }) : null,
-      el('span', { class: 'pod-meta muted',
-                   text: `${p.reason || p.phase} · ${fmtAge(p.createdAt)}`
+      el('span', { class: `pod-meta ${tone === 'bad' ? 'bad' : ''}`,
+                   text: (tone === 'ok' ? '' : `${p.reason || p.phase} · `) + fmtAge(p.createdAt)
                          + (p.restarts ? ` · ${p.restarts}↻` : '') })),
     el('div', { class: 'ctr-chips' }, ...p.containers.map((c) => containerChip(p, c))));
 }
@@ -220,7 +203,9 @@ function render() {
     finished: all.filter((p) => podMatches(p) && isFinished(p)).length,
   };
   renderControls(counts);
-  $('#inv-summary').textContent = `${all.length} pods`;
+  const allIssues = all.filter(isIssue).length;
+  $('#inv-summary').textContent = `${all.length} pod${all.length === 1 ? '' : 's'}`
+    + (allIssues ? ` · ${allIssues} issue${allIssues === 1 ? '' : 's'}` : '');
 
   const byNs = new Map();
   let shown = 0;
@@ -237,13 +222,14 @@ function render() {
     const issues = pods.filter(isIssue).length;
     return el('div', { class: 'ns-group' },
       el('button', {
-        class: 'ns-head',
+        class: `ns-head ${isCollapsed ? 'collapsed' : ''}`,
+        'aria-expanded': String(!isCollapsed),
         onclick: () => {
           if (collapsed.has(ns)) collapsed.delete(ns); else collapsed.add(ns);
           render();
         },
       },
-      el('span', { class: 'ns-caret', text: isCollapsed ? '▸' : '▾' }),
+      icon('chevronDown', 12, 'ns-caret'),
       el('span', { class: 'ns-name', text: ns }),
       el('span', { class: 'ns-count', text: String(pods.length) }),
       issues ? el('span', { class: 'ns-issue dot st-bad', title: `${issues} with issues` }) : null),
@@ -253,8 +239,8 @@ function render() {
   $('#tree').replaceChildren(...(sections.length ? sections
     : [el('div', { class: 'muted pad', text: state.pods.size
         ? (shown === 0 && (statusFilter !== 'all' || hideFinished)
-            ? 'nothing matches this filter - try All / show finished'
-            : 'nothing matches the filter')
-        : 'no pods visible (waiting for the watch stream…)' })]));
+            ? 'Nothing matches this filter. Try All, or show finished pods.'
+            : 'Nothing matches the filter.')
+        : 'No pods visible yet (waiting for the watch stream…)' })]));
   renderBulkBar();
 }

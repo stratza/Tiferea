@@ -5,16 +5,24 @@
 // `focused` slot is where new tabs land and where keyboard focus goes.
 
 import { $, el } from './util.js';
+import { icon } from './icons.js';
 
-const tabs = [];      // {id, title, kind, el, onClose, onShow, onHide, restore}
+const tabs = [];      // {id, title, icon, kind, el, onClose, onShow, onHide, restore}
 const changeListeners = [];
+const viewListeners = [];
 let layout = 1;       // 1 | 2 | 4 visible panes
+// Home (the dashboard) covers the panes while it is shown; any tab activation
+// dismisses it, and closing the last tab brings it back.
+let home = true;
 
 // Workspace persistence hooks (feature 6): fire when the set of open tabs
 // changes; restoreList() gives serializable descriptors for open tabs.
 export function onTabsChange(fn) { changeListeners.push(fn); }
 function fireChange() { for (const fn of changeListeners) { try { fn(); } catch { /* */ } } }
 export function restoreList() { return tabs.filter((t) => t.restore).map((t) => t.restore); }
+// Fires whenever what the user is looking at changes (home, focus, open/close).
+export function onViewChange(fn) { viewListeners.push(fn); }
+function fireView() { for (const fn of viewListeners) { try { fn(); } catch { /* */ } } }
 let slots = [null];   // length === layout; each holds a tabId or null
 let focused = 0;      // index into slots
 let blinkId = null;
@@ -26,6 +34,24 @@ export function findTab(id) {
 
 export function getActive() {
   return findTab(slots[focused]);
+}
+
+// 'home' while the dashboard is shown, otherwise the focused tab's id (or null).
+export function currentView() {
+  if (home || !tabs.length) return 'home';
+  return slots[focused] || null;
+}
+
+export function isHomeVisible() { return home || !tabs.length; }
+
+export function showHome() {
+  if (home) return;
+  home = true;
+  // Keystrokes must not keep flowing into a terminal hidden behind Home.
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  updateWelcome();
+  renderBar();
+  fireView();
 }
 
 export function focusOrBlink(id) {
@@ -52,6 +78,7 @@ export function addTab(tab) {
   });
   $('#panels').append(tab.el);
   slots[focused] = tab.id;   // land in the focused pane
+  home = false;
   apply();
   fireChange();
   return tab;
@@ -60,6 +87,7 @@ export function addTab(tab) {
 // Bring a tab into the focused pane (or just refocus it if already visible).
 export function activate(id) {
   if (!findTab(id)) return;
+  home = false;
   const existing = slots.indexOf(id);
   if (existing >= 0) focused = existing;
   else slots[focused] = id;
@@ -80,6 +108,7 @@ export function closeTab(id) {
       slots[s] = spare ? spare.id : null;
     }
   }
+  if (!tabs.length) home = true;
   // Collapse back to plain tabs once there's nothing left to tile.
   if (tabs.length <= 1 && layout > 1) { setLayout(1); fireChange(); return; }
   apply();
@@ -107,7 +136,7 @@ export function setLayout(n) {
 }
 
 function updateWelcome() {
-  $('#welcome')?.classList.toggle('hidden', tabs.length > 0);
+  $('#welcome')?.classList.toggle('hidden', !isHomeVisible());
 }
 
 // Reconcile DOM with the slots model: visibility, ordering, focus ring,
@@ -150,13 +179,14 @@ function apply() {
 
   updateWelcome();
   renderBar();
+  fireView();
 }
 
 function layoutBtn(n, glyph, title) {
   return el('button', {
     class: `layout-opt ${layout === n ? 'active' : ''}`,
-    title, onclick: () => setLayout(n),
-  }, glyph);
+    title, 'aria-label': title, onclick: () => setLayout(n),
+  }, icon(glyph, 14));
 }
 
 function renderBar() {
@@ -165,26 +195,27 @@ function renderBar() {
     const s = slots.indexOf(t.id);
     return el('div', {
       class: `tab ${t.kind || ''} ${s >= 0 ? 'visible' : ''}`
-             + (s === focused && s >= 0 ? ' active' : '')
+             + (s === focused && s >= 0 && !home ? ' active' : '')
              + (t.id === blinkId ? ' blink' : ''),
+      title: t.title,
       onclick: () => activate(t.id),
       // Middle-click (scroll-wheel button) closes the tab, like a browser.
       onmousedown: (e) => { if (e.button === 1) e.preventDefault(); },
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } },
     },
+    t.icon ? icon(t.icon, 14) : null,
     el('span', { class: 'tab-title', text: t.title }),
     el('button', {
-      class: 'tab-close', title: 'Close',
+      class: 'tab-close', title: 'Close', 'aria-label': `Close ${t.title}`,
       onclick: (e) => { e.stopPropagation(); closeTab(t.id); },
-    }, '×'));
+    }, icon('close', 12)));
   });
   // Split controls only appear when there is something to tile (2+ tabs) or
   // while a split is active, so a single tab is never accidentally split.
   const showCtl = tabs.length >= 2 || layout > 1;
-  const ctl = showCtl ? el('div', { class: 'layout-ctl' },
-    el('span', { class: 'layout-label', text: 'Layout' }),
-    layoutBtn(1, '1', 'Single (tabs)'),
-    layoutBtn(2, '2', 'Split in two'),
-    layoutBtn(4, '4', 'Four panes')) : null;
+  const ctl = showCtl ? el('div', { class: 'layout-ctl', role: 'group', 'aria-label': 'Layout' },
+    layoutBtn(1, 'split1', 'Single pane (tabs)'),
+    layoutBtn(2, 'split2', 'Split in two'),
+    layoutBtn(4, 'split4', 'Four panes')) : null;
   bar.replaceChildren(...tabEls, ...(ctl ? [ctl] : []));
 }

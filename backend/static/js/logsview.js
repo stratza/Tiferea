@@ -3,6 +3,7 @@
 
 import { el, qsClient, toast, wsUrl } from './util.js';
 import { addTab, focusOrBlink } from './tabs.js';
+import { icon } from './icons.js';
 
 const MAX_LINES = 20000;   // ring buffer
 const MAX_DOM = 4000;
@@ -39,11 +40,11 @@ export function openLogs(namespace, pod, containers, opts = {}) {
   const tsBox = el('input', { type: 'checkbox' });
   const followBox = el('input', { type: 'checkbox', checked: true });
   followBox.addEventListener('change', () => { follow = followBox.checked; });
-  const pauseBtn = el('button', { text: '⏸ Pause', onclick: () => {
+  const pauseBtn = el('button', { onclick: () => {
     paused = !paused;
-    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+    pauseBtn.replaceChildren(icon(paused ? 'play' : 'pause', 13), paused ? 'Resume' : 'Pause');
     if (!paused) render();
-  } });
+  } }, icon('pause', 13), 'Pause');
   const filterInput = el('input', { placeholder: 'Filter (regex)', class: 'log-filter',
     oninput: () => {
       try {
@@ -54,17 +55,19 @@ export function openLogs(namespace, pod, containers, opts = {}) {
     } });
 
   const downloads = containers.map((c) =>
-    el('a', { class: 'button', text: `⬇ ${merged ? c : 'Download'}`,
-              href: `/api/logs/${namespace}/${pod}/${c}?tailLines=0&previous=0` }));
+    el('a', { class: 'button', title: `Download the full log of ${c}`,
+              href: `/api/logs/${namespace}/${pod}/${c}?tailLines=0&previous=0` },
+      icon('download', 14), merged ? c : 'Download'));
 
   const toolbar = el('div', { class: 'term-toolbar' },
     el('span', { class: 'target-label', text: `${namespace}/${pod}${merged ? '' : '/' + containers[0]}` }),
+    el('span', { class: 'grow' }),
     pauseBtn,
     el('label', {}, followBox, 'Follow'),
     el('label', { title: 'Previous instance' }, prevBox, 'Previous'),
     el('label', {}, tsBox, 'Timestamps'),
     tailSel, filterInput,
-    el('button', { text: '🔄 Reopen', onclick: reopen }),
+    el('button', { title: 'Reopen the stream with these options', onclick: reopen }, icon('refresh', 14), 'Reopen'),
     ...downloads);
 
   const root = el('div', { class: 'log-root' }, toolbar, output);
@@ -141,7 +144,8 @@ export function openLogs(namespace, pod, containers, opts = {}) {
 
   addTab({
     id: tabId,
-    title: `📜 ${merged ? pod : containers[0]}`,
+    title: merged ? `${pod} · merged` : `${containers[0]} logs`,
+    icon: 'logs',
     kind: 'logs',
     el: root,
     restore: { kind: 'logs', ns: namespace, pod, ctrs: containers },

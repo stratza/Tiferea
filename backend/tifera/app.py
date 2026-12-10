@@ -14,6 +14,7 @@ import asyncio
 import heapq
 import json
 import logging
+import mimetypes
 import os
 import threading
 import time
@@ -1379,6 +1380,10 @@ async def ws_logs(ws: WebSocket, namespace: str, pod: str, container: str):
 
 
 # -- static frontend bundle --------------------------------------------------------
+
+# Python 3.12's table has no .woff2 (and slim images ship no /etc/mime.types),
+# so the vendored fonts would otherwise go out as text/plain.
+mimetypes.add_type("font/woff2", ".woff2")
 
 if os.path.isdir(cfg.STATIC_DIR):
     app.mount("/", StaticFiles(directory=cfg.STATIC_DIR, html=True), name="console")

@@ -6,8 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Fixes every finding of the code review in `CODE_REVIEW.md`. Read **Changed**
-before upgrading: several defaults are now stricter.
+Fixes every finding of the code review in `CODE_REVIEW.md` and ships a
+redesigned interface. Read **Changed** before upgrading: several defaults are
+now stricter.
 
 ### Changed
 - **Anonymous "Continue as Viewer" is off by default.** It was always on, so
@@ -50,6 +51,28 @@ before upgrading: several defaults are now stricter.
 - **`/docs`, `/redoc` and `/openapi.json` are gone.** They sat outside the
   `/api/` auth gate and published the whole API surface to anyone who could
   reach the Service. Swagger UI never rendered under the CSP anyway.
+- **New interface ("Graphite" design).** The old frame was a strip of emoji
+  buttons, dense toolbars and a status bar, set in whatever system fonts the
+  browser had, with no shared spacing or colour scale. Screens were crowded
+  and status was hard to read at a glance. Every screen now uses one set of
+  design tokens for surfaces, lines, text, accent and status colours, in dark
+  and light themes. Text is set in Geist and Geist Mono, and line icons
+  replace emoji. The frame is a top bar (connection status, search, theme,
+  account), a rail of views, the inventory panel and the workspace.
+  Terminals, the kubectl console and recordings use matching ANSI palettes.
+  The pod page is a header with cards for containers, events, disk usage and
+  YAML. Metrics opens with summary cards. The command palette groups results
+  into Views, Open a shell, Pods and Resources, with an icon per kind.
+- **Account controls are in an account menu** at the top right (avatar, name,
+  role). It holds Manage users (admins), Sign out everywhere and Sign out,
+  and closes on Escape or an outside click.
+
+### Removed
+- **The status bar.** Its items moved: the connection state and version to
+  the pill in the top bar (the console pod's identity is in its tooltip), the
+  pod and issue counts to the inventory header and a badge on Home, the
+  signed-in user to the account menu. The version is also in the Settings
+  footer.
 
 ### Security
 - **A transient error reading the auth Secret reopened first-run setup.**
@@ -156,9 +179,32 @@ before upgrading: several defaults are now stricter.
   consoles (4).
 - Stale "no authentication" statements removed from the startup log, the
   config docstring and deploy comments.
+- **The Action log column "Client" showed usernames.** Actions have been
+  attributed to the signed-in user since accounts arrived, so the label was
+  wrong. The column is now "User", with a note saying so.
+- **Inventory container chips nested buttons inside a button.** That is
+  invalid HTML: browsers and screen readers handled the inner shell, logs and
+  files actions inconsistently. The actions are now focusable
+  `role="button"` elements that respond to Enter and Space.
 
 ### Added
-- `POST /api/auth/signout-all` and a **Sign out all** button.
+- `POST /api/auth/signout-all` and **Sign out everywhere** in the account menu.
+- **Home.** Before, the empty workspace showed a static welcome message. Home
+  now answers "is anything wrong?" without opening a view. It shows a status
+  line with pod and issue counts, then summary cards: pods by health, CPU and
+  memory as a share of allocatable (each with a sparkline since the page
+  opened), and live sessions. Below are Needs attention (failing and
+  not-ready pods, with Logs, Shell and Restart for operators), Live sessions
+  (Join or Open), a namespace table with health and usage, and recent
+  activity (operators; viewers get tips instead). It redraws at most every
+  300 ms, and only while visible.
+- **The inventory panel can be hidden** from the rail. The choice is kept per
+  browser (`tifera.inventoryHidden`).
+- **Vendored Geist and Geist Mono fonts** (variable woff2, SIL OFL 1.1,
+  license in `static/vendor/fonts/`). They are served from the pod like
+  xterm.js, so nothing is fetched at runtime. Python 3.12's MIME table has no
+  `.woff2` entry, so the server now registers `font/woff2`; without it the
+  fonts went out as `text/plain`.
 - Helm values `config.anonymousViewer`, `kubectlMinRole`, `authSecretName`
   (the auth Role's `resourceNames` now follows it), `sessionTTLSeconds`,
   `maxSessionsPerUser`, `maxKubectlPerUser`, `actionLogRetentionDays`, and

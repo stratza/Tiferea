@@ -19,7 +19,7 @@ they are the product's identity, not implementation details:
 
 ```
 backend/tifera/      Python 3.12 backend (FastAPI + official kubernetes client)
-backend/static/      frontend - dependency-free ES modules + vendored xterm.js
+backend/static/      frontend - dependency-free ES modules + vendored xterm.js and Geist fonts
 backend/tests/       pytest suite (no cluster required)
 deploy/tifera.yaml   single-file deployment manifest
 deploy/helm/tifera   Helm chart (same contract, configurable)

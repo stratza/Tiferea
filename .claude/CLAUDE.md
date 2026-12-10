@@ -40,7 +40,7 @@ backend/tifera/        Python 3.12, FastAPI + official kubernetes client (no ORM
   broadcast.py         thread-safe fan-out to /ws/events subscribers
   actionlog.py snippets.py   SQLite on the PVC (DATA_DIR, same db file, separate connections)
   recordings.py debug.py     asciinema .cast index/playback; ephemeral debug containers
-backend/static/        frontend: vanilla ES modules, NO build step, vendored xterm.js in vendor/
+backend/static/        frontend: vanilla ES modules, NO build step, vendored xterm.js + Geist fonts in vendor/
   js/app.js            bootstrap: initAuth(boot) → boot(user) wires views, then state.connect()
   js/state.js          global state from /ws/events, on()/off() event bus, role helpers
   js/tabs.js           tab manager + split panes; each view module exports open*()

@@ -5,17 +5,42 @@
 import { $, api, el, qsClient, sessionLabel, toast, wsUrl } from './util.js';
 import { isMine, off, on } from './state.js';
 import { addTab, closeTab, focusOrBlink, getActive } from './tabs.js';
+import { icon } from './icons.js';
 
 let seq = 0;
 const handles = new Map(); // tabId -> handle
 
+export const TERM_FONT = '"Geist Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
+
+// xterm measures glyph size once, when the terminal opens. If Geist Mono is
+// still loading at that point, re-measure as soon as it arrives.
+export function whenTermFontReady(term, fit) {
+  if (!document.fonts || document.fonts.check('13px "Geist Mono"')) return;
+  document.fonts.load('13px "Geist Mono"').then(() => {
+    try {
+      term.options.fontFamily = 'monospace';
+      term.options.fontFamily = TERM_FONT;
+      fit?.fit();
+    } catch { /* terminal already disposed */ }
+  }).catch(() => { /* fall back to the system mono font */ });
+}
+
+// Matches the CSS --term-bg of each theme; ANSI colours follow the G2 palette.
 export function termTheme() {
   const dark = document.body.dataset.theme !== 'light';
   return dark
-    ? { background: '#141415', foreground: '#e6e6e6', cursor: '#ffffff',
-        cursorAccent: '#141415', selectionBackground: '#3a3a3c' }
-    : { background: '#ffffff', foreground: '#1c1c1e', cursor: '#1c1c1e',
-        cursorAccent: '#ffffff', selectionBackground: '#d4d4d6' };
+    ? { background: '#0B0C0F', foreground: '#D5D9E0', cursor: '#7C9CFF', cursorAccent: '#0B0C0F',
+        selectionBackground: 'rgba(124,156,255,0.30)',
+        black: '#1B1F27', red: '#F07A72', green: '#5CCB8A', yellow: '#E7B65C',
+        blue: '#7C9CFF', magenta: '#C4B5FD', cyan: '#5EEAD4', white: '#C4C9D2',
+        brightBlack: '#5D6472', brightRed: '#F4A39C', brightGreen: '#8FDDB0', brightYellow: '#F0CB85',
+        brightBlue: '#A9BDFF', brightMagenta: '#DDD3FE', brightCyan: '#99F6E4', brightWhite: '#ECEEF2' }
+    : { background: '#FFFFFF', foreground: '#1F2430', cursor: '#4C63E6', cursorAccent: '#FFFFFF',
+        selectionBackground: 'rgba(76,99,230,0.20)',
+        black: '#0E1116', red: '#C0362C', green: '#15803D', yellow: '#B45309',
+        blue: '#4C63E6', magenta: '#7C3AED', cyan: '#0E7490', white: '#5F6673',
+        brightBlack: '#A0A6B1', brightRed: '#D9443A', brightGreen: '#16A34A', brightYellow: '#D97706',
+        brightBlue: '#3B50C9', brightMagenta: '#6D28D9', brightCyan: '#0891B2', brightWhite: '#3B4250' };
 }
 
 export function refreshThemes() {
@@ -72,7 +97,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
 
   const banner = el('div', { class: 'term-banner hidden' });
   const searchInput = el('input', {
-    class: 'term-search', placeholder: 'Search (Enter / Shift+Enter)',
+    class: 'term-search', placeholder: 'Find in output', title: 'Enter finds the next match, Shift+Enter the previous',
     onkeydown: (e) => {
       if (e.key !== 'Enter') return;
       if (e.shiftKey) search.findPrevious(searchInput.value);
@@ -92,35 +117,44 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     snippetSel.value = '';
   });
 
-  const shellLabel = el('span', { class: 'muted', text: opts.shell || '…' });
+  const shellLabel = el('span', { class: 'term-shell', text: opts.shell || '…' });
 
   // Owner-only share toggle; collaborators get a leave button instead.
+  const shareLabel = el('span', { text: 'Share' });
   const shareBtn = el('button', { class: 'share-btn', title: 'Share this session with other operators',
     onclick: () => { shared = !shared; sendCtrl({ type: 'share', on: shared }); renderBanner(); updateShareBtn(); } },
-    '🤝 Share');
+    icon('share', 14), shareLabel);
   function updateShareBtn() {
-    shareBtn.textContent = shared ? '🤝 Sharing' : '🤝 Share';
+    shareLabel.textContent = shared ? 'Shared' : 'Share';
     shareBtn.classList.toggle('active', shared);
   }
 
   const ownerCtrls = [
-    el('button', { text: '➕', title: 'Open another session in this container',
-                   onclick: () => openTerminal(namespace, pod, container, { ...opts, join: null, fresh: true }) }),
+    el('button', { class: 'icon-only', title: 'Open another session in this container',
+                   'aria-label': 'Open another session in this container',
+                   onclick: () => openTerminal(namespace, pod, container, { ...opts, join: null, fresh: true }) },
+      icon('plus', 15)),
     shareBtn,
-    el('button', { text: '🛑 Kill', class: 'danger', title: 'Terminate this session',
-                   onclick: () => { deliberate = true; sendCtrl({ type: 'close' }); } }),
+    el('button', { class: 'danger', title: 'End this session',
+                   onclick: () => { deliberate = true; sendCtrl({ type: 'close' }); } },
+      icon('stop', 13), 'End'),
   ];
   const joinCtrls = [
-    el('button', { text: '🚪 Leave', class: 'danger', title: 'Leave this shared session',
-                   onclick: () => { deliberate = true; closeTab(tabId); } }),
+    el('button', { class: 'danger', title: 'Leave this shared session',
+                   onclick: () => { deliberate = true; closeTab(tabId); } },
+      icon('door', 14), 'Leave'),
   ];
 
   const toolbar = el('div', { class: 'term-toolbar' },
-    el('span', { class: 'target-label', text: target }), shellLabel,
-    el('label', { class: 'bcast-label', title: 'Broadcast-input target' }, bcast, 'Broadcast'),
+    el('span', { class: 'target-label', text: target, title: target }), shellLabel,
+    el('span', { class: 'grow' }),
+    el('label', { class: 'bcast-label', title: 'Include this terminal in broadcast input' }, bcast, 'Broadcast'),
     snippetSel, searchInput,
-    el('button', { text: 'A−', title: 'Smaller font', onclick: () => setFont(fontSize - 1) }),
-    el('button', { text: 'A+', title: 'Larger font', onclick: () => setFont(fontSize + 1) }),
+    el('button', { class: 'icon-only', title: 'Smaller font', 'aria-label': 'Smaller font',
+                   onclick: () => setFont(fontSize - 1) }, icon('textSmaller', 15)),
+    el('button', { class: 'icon-only', title: 'Larger font', 'aria-label': 'Larger font',
+                   onclick: () => setFont(fontSize + 1) }, icon('textLarger', 15)),
+    el('span', { class: 'toolbar-sep' }),
     ...(joining ? joinCtrls : ownerCtrls));
 
   const termHost = el('div', { class: 'term-host' });
@@ -129,7 +163,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
   const term = new Terminal({
     scrollback: 10000,
     fontSize,
-    fontFamily: '"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+    fontFamily: TERM_FONT,
     theme: termTheme(),
     cursorBlink: true,
     allowProposedApi: true,
@@ -181,14 +215,14 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     if (joining) {
       banner.classList.add('joined');
       banner.textContent =
-        `joined ${opts.owner || 'a'}'s shared session · ${participants} connected · everyone here can type`;
+        `You joined ${opts.owner || 'a'}'s shared session · ${participants} connected · everyone here can type`;
       banner.classList.remove('hidden');
       return;
     }
     if (shared) {
       banner.classList.add('shared');
       banner.replaceChildren(
-        `sharing this session · ${participants} connected · any operator can join and type `,
+        `You are sharing this session · ${participants} connected · any operator can join and type `,
         el('button', { class: 'link-btn', text: 'Stop sharing',
                        onclick: () => { shared = false; sendCtrl({ type: 'share', on: false }); renderBanner(); updateShareBtn(); } }));
       banner.classList.remove('hidden');
@@ -196,7 +230,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     }
     if (others.length) {
       const names = [...new Set(others.map(sessionLabel))].join(', ');
-      banner.textContent = `${names} also ${others.length > 1 ? 'have shells' : 'has a shell'} open in this container`;
+      banner.textContent = `${names} also ${others.length > 1 ? 'have shells' : 'has a shell'} open in this container.`;
       banner.classList.remove('hidden');
       return;
     }
@@ -206,9 +240,9 @@ export function openTerminal(namespace, pod, container, opts = {}) {
   function offerDebugContainer(error) {
     banner.classList.remove('hidden');
     banner.replaceChildren(
-      `no shell found in ${container} - `,
+      `No shell was found in ${container}.`,
       el('button', {
-        text: 'Attach ephemeral debug container',
+        text: 'Attach an ephemeral debug container',
         onclick: async (e) => {
           e.target.disabled = true;
           try {
@@ -311,7 +345,8 @@ export function openTerminal(namespace, pod, container, opts = {}) {
 
   addTab({
     id: tabId,
-    title: `${joining ? '🔗' : '⌨'} ${container}`,
+    title: `${pod.length > 24 ? `${pod.slice(0, 12)}…${pod.slice(-5)}` : pod} · ${container}`,
+    icon: joining ? 'link' : 'terminal',
     kind: 'terminal',
     el: root,
     restore: joining ? null : { kind: 'terminal', ns: namespace, pod, ctr: container },
@@ -331,6 +366,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
 
   term.open(termHost);
   fit.fit();
+  whenTermFontReady(term, fit);
   resizeObserver.observe(termHost);
   connect(false);
   term.focus();

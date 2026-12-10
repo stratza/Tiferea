@@ -5,120 +5,94 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TifEra</title>
   <link rel="icon" href="data:,">
+  <!-- Terminals measure glyphs when they open, so the mono face must be ready first. -->
+  <link rel="preload" href="/vendor/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/vendor/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/css/app.css">
 </head>
 <body data-theme="dark">
   <div id="auth-gate">
-    <div class="auth-card"><div class="auth-brand">TifEra</div><p class="muted">loading…</p></div>
+    <div class="auth-card"><div class="auth-brand">TifEra</div><p class="muted">Loading…</p></div>
   </div>
 
   <div id="app" class="hidden">
-    <aside id="sidebar">
-      <header id="brand">
-        <span class="logo">⬢ TifEra</span>
-        <span class="brand-btns">
-          <button id="theme-btn" class="icon-btn" title="Toggle dark/light theme">◐</button>
-          <button id="settings-btn" class="icon-btn" title="Settings">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
-        </span>
-      </header>
-
-      <button id="search-trigger" title="Search & command palette (Ctrl+K)">
-        <span class="search-icon">🔍</span>
-        <span class="search-text">Search pods, jump to view…</span>
+    <header id="topbar">
+      <div id="brand"><span id="brand-mark"></span><span class="brand-name">TifEra</span></div>
+      <span id="conn-pill" class="pill" tabindex="0">
+        <span class="conn-dot"></span><span id="conn-text">Connecting…</span><span id="conn-version" class="pill-faint"></span>
+      </span>
+      <button id="search-trigger" title="Search and command palette (Ctrl+K)">
+        <span data-icon="search"></span>
+        <span class="search-text">Jump to a pod, view or command</span>
         <kbd>Ctrl K</kbd>
       </button>
+      <div class="top-actions">
+        <button id="theme-btn" class="ib" title="Switch between dark and light" aria-label="Switch between dark and light"></button>
+        <div id="account"></div>
+      </div>
+    </header>
 
-      <input id="filter" placeholder="Filter: name, ns, label=x, node" autocomplete="off">
-
-      <nav id="global-tabs">
-        <button data-open="kubectl"><span class="nav-ico">⎈</span>Kubectl</button>
-        <button data-open="metrics"><span class="nav-ico">📊</span>Metrics</button>
-        <button data-open="topology"><span class="nav-ico">🕸</span>Topology</button>
-        <button data-open="events"><span class="nav-ico">🔔</span>Events</button>
-        <button data-open="actions"><span class="nav-ico">🧾</span>Actions</button>
-        <button data-open="snippets"><span class="nav-ico">✂</span>Snippets</button>
-        <button data-open="recordings"><span class="nav-ico">🎬</span>Recordings</button>
-        <button id="bcast-toggle" title="Broadcast input to multiple terminals"><span class="nav-ico">📡</span>Broadcast</button>
+    <div id="workarea">
+      <nav id="rail" aria-label="Primary">
+        <button class="ib rail-btn" data-view="home" data-icon="home" data-tip="Home" aria-label="Home"><span class="rail-badge hidden" id="home-badge"></span></button>
+        <button class="ib rail-btn" id="inv-btn" data-icon="layers" data-tip="Inventory" aria-label="Show or hide the inventory"></button>
+        <span class="rail-sep"></span>
+        <button class="ib rail-btn" data-open="kubectl" data-icon="code" data-tip="kubectl" aria-label="kubectl console"></button>
+        <button class="ib rail-btn" data-open="metrics" data-icon="pulse" data-tip="Metrics" aria-label="Metrics"></button>
+        <button class="ib rail-btn" data-open="topology" data-icon="topology" data-tip="Topology" aria-label="Topology"></button>
+        <button class="ib rail-btn" data-open="events" data-icon="bell" data-tip="Events" aria-label="Cluster events"></button>
+        <button class="ib rail-btn" data-open="actions" data-icon="list" data-tip="Action log" aria-label="Action log"></button>
+        <button class="ib rail-btn" data-open="snippets" data-icon="scissors" data-tip="Snippets" aria-label="Snippets"></button>
+        <button class="ib rail-btn" data-open="recordings" data-icon="record" data-tip="Recordings" aria-label="Recordings"></button>
+        <button class="ib rail-btn" id="bcast-toggle" data-icon="broadcast" data-tip="Broadcast input" aria-label="Broadcast input to several terminals"></button>
+        <span class="rail-spacer"></span>
+        <button class="ib rail-btn" id="settings-btn" data-icon="settings" data-tip="Settings" aria-label="Settings"></button>
       </nav>
 
-      <div id="rbac-banner" class="banner hidden"></div>
-      <div id="metrics-banner" class="banner hidden">metrics-server not detected - usage panels degraded</div>
-
-      <div class="tree-head">
-        <span>Inventory</span>
-        <span id="inv-summary" class="inv-summary"></span>
-      </div>
-      <div id="inv-controls"></div>
-      <div id="tree"></div>
-      <div id="bulkbar" class="hidden"></div>
-    </aside>
-
-    <div id="sidebar-resize" title="Drag to resize"></div>
-
-    <main id="main">
-      <div id="tabbar"></div>
-      <div id="bcast-bar" class="hidden">
-        <span class="bcast-tag">📡 Broadcast</span>
-        <input id="bcast-input" placeholder="Type a command - Enter sends it to every terminal with Broadcast checked">
-      </div>
-      <div id="panels">
-        <div id="welcome">
-          <div class="hero">
-              <div class="hero-mark">⬢</div>
-            <h1>TifEra</h1>
-            <p class="hero-sub">In-cluster Kubernetes operations console</p>
-          </div>
-
-          <div id="dash-stats" class="dash-stats"></div>
-
-          <div class="dash-lower">
-            <div class="dash-card trust">
-              <div class="dash-card-title">🔒 Trust model</div>
-              <p>Access is gated by <b>login</b> with Admin / Operator / Viewer
-                 roles, enforced server-side. TifEra never exceeds its own
-                 ServiceAccount RBAC. Keep the Service ClusterIP (or front it
-                 with a TLS proxy) - it terminates no TLS itself.</p>
-            </div>
-            <div class="dash-card">
-              <div class="dash-card-title">⌨ Getting started</div>
-              <ul class="dash-hints">
-                <li>Click a container in the tree to open a <b>shell</b>.</li>
-                <li>Press <kbd>Ctrl K</kbd> to search pods & jump anywhere.</li>
-                <li>Open <b>Topology</b> to map Services → Pods.</li>
-              </ul>
-            </div>
-          </div>
+      <aside id="sidebar" aria-label="Inventory">
+        <div class="side-head">
+          <span class="side-title">Inventory</span>
+          <span id="inv-summary" class="inv-summary"></span>
         </div>
-      </div>
-    </main>
-  </div>
+        <label class="search-field">
+          <span data-icon="search"></span>
+          <input id="filter" placeholder="Filter by name, namespace, label=x, node" autocomplete="off">
+        </label>
+        <div id="inv-controls"></div>
+        <div id="tree"></div>
+        <div id="bulkbar" class="hidden"></div>
+      </aside>
 
-  <footer id="statusbar" class="hidden">
-    <div class="sb-left">
-      <span id="sb-conn" class="sb-item"><span class="sb-dot"></span><span id="sb-conn-text">Connecting…</span></span>
-      <span class="sb-sep"></span>
-      <span id="sb-cluster" class="sb-item" title="TifEra pod identity (Downward API)">–</span>
-      <span class="sb-sep"></span>
-      <span id="sb-counts" class="sb-item"></span>
+      <div id="sidebar-resize" title="Drag to resize"></div>
+
+      <main id="main">
+        <div id="notices">
+          <div id="rbac-banner" class="banner hidden"></div>
+          <div id="metrics-banner" class="banner hidden">metrics-server was not detected, so usage figures are unavailable.</div>
+        </div>
+        <div id="tabbar"></div>
+        <div id="bcast-bar" class="hidden">
+          <span class="bcast-tag"><span data-icon="broadcast"></span>Broadcast</span>
+          <input id="bcast-input" placeholder="Type a command. Enter sends it to every terminal with Broadcast ticked">
+        </div>
+        <div id="panels">
+          <div id="welcome"></div>
+        </div>
+      </main>
     </div>
-    <div class="sb-right">
-      <span id="sb-sessions" class="sb-item"></span>
-      <span class="sb-sep"></span>
-      <span id="sb-user" class="sb-item"></span>
-      <span class="sb-sep"></span>
-      <span id="sb-version" class="sb-item"></span>
-    </div>
-  </footer>
+  </div>
 
   <div id="palette" class="hidden">
     <div class="palette-box">
-      <input id="palette-input" placeholder="Search pods & containers, or jump to a view…" autocomplete="off">
+      <label class="palette-search">
+        <span data-icon="search"></span>
+        <input id="palette-input" placeholder="Search pods, containers and resources, or jump to a view" autocomplete="off">
+        <kbd>Esc</kbd>
+      </label>
       <div id="palette-list" class="palette-list"></div>
       <div class="palette-foot">
-        <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+        <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
         <span><kbd>↵</kbd> Open</span>
         <span><kbd>Esc</kbd> Close</span>
       </div>

@@ -7,6 +7,7 @@ import { off, on, podByName, state } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { openPod } from './podpanel.js';
 import { timeChart } from './chart.js';
+import { icon } from './icons.js';
 
 const TAB_ID = 'metrics';
 
@@ -21,10 +22,11 @@ const SORTS = {
 
 function bar(used, total, fmt) {
   const pct = total ? Math.min(100, Math.round(100 * used / total)) : 0;
-  return el('div', { class: 'meter', title: `${fmt(used)} of ${fmt(total)}` },
-    el('div', { class: `meter-fill ${pct > 90 ? 'usage-over' : pct > 70 ? 'usage-warn' : ''}`,
-                style: `width:${pct}%` }),
-    el('span', { class: 'meter-text', text: `${fmt(used)} / ${fmt(total)} (${pct}%)` }));
+  return el('div', { class: 'meter-wrap', title: `${fmt(used)} of ${fmt(total)}` },
+    el('div', { class: 'meter' },
+      el('div', { class: `meter-fill ${pct > 90 ? 'usage-over' : pct > 70 ? 'usage-warn' : ''}`,
+                  style: `width:${pct}%` })),
+    el('span', { class: 'meter-text', text: `${pct}% · ${fmt(used)} of ${fmt(total)}` }));
 }
 
 function usageCls(u, req, lim) {
@@ -48,38 +50,47 @@ export function openMetrics() {
     ...Object.entries(SORTS).map(([v, s]) => el('option', { value: v, text: s.label })));
 
   const notice = el('div', { class: 'banner hidden' });
-  const pollLine = el('div', { class: 'muted' });
-  const cardsBox = el('div', { class: 'metric-cards' });
-  const nodesBox = el('div');
-  const tableBox = el('div');
-  const content = el('div', { class: 'hidden' },
-    pollLine,
+  const pollLine = el('p', { class: 'page-sub' });
+  const cardsBox = el('div', { class: 'kpis' });
+  const nodesBox = el('div', { class: 'table-wrap' });
+  const tableBox = el('div', { class: 'table-wrap' });
+  const nodesMeta = el('span', { class: 'card-meta' });
+  const content = el('div', { class: 'hidden', style: 'display:flex;flex-direction:column;gap:18px' },
     cardsBox,
-    el('h3', { text: 'Nodes (allocatable vs used)' }), nodesBox,
-    el('h3', { text: 'Containers' }),
-    el('div', { class: 'metrics-tablebar' }, filterInput, sortSel,
-      el('span', { class: 'muted', text: 'Click a row for its 60-minute history' })),
-    tableBox);
-  const body = el('div', { class: 'metrics-root' }, notice, content);
+    el('section', { class: 'card flush', 'aria-label': 'Nodes' },
+      el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: 'Nodes' }), nodesMeta),
+      nodesBox),
+    el('section', { class: 'card flush', 'aria-label': 'Containers' },
+      el('div', { class: 'card-head' }, el('h2', { class: 'card-title', text: 'Containers' }),
+        el('span', { class: 'card-meta', text: 'Click a row for its 60-minute history' })),
+      el('div', { class: 'metrics-tablebar' }, filterInput, sortSel),
+      tableBox));
+  const body = el('div', { class: 'scroll-page' }, el('div', { class: 'page' },
+    el('div', { class: 'page-head' },
+      el('div', {},
+        el('div', { class: 'eyebrow', text: 'Cluster' }),
+        el('h1', { class: 'page-title', text: 'Metrics' }),
+        pollLine)),
+    notice, content));
 
   // -- headline cards ------------------------------------------------------
 
-  function numCard(label, value, tone = '', hint = '') {
-    return el('div', { class: 'mcard', title: hint || null },
-      el('div', { class: `mcard-num ${tone ? `tone-${tone}` : ''}`, text: String(value) }),
-      el('div', { class: 'mcard-label', text: label }));
+  function numCard(label, value, tone = '', hint = '', note = '') {
+    return el('div', { class: `kpi ${tone === 'warn' ? 'warn' : ''}`, title: hint || null },
+      el('div', { class: 'kpi-top' }, el('span', { text: label }), el('span', { text: note })),
+      el('div', { class: `kpi-num sm ${tone ? `tone-${tone}` : ''}`, style: 'margin-bottom:0',
+                  text: String(value) }));
   }
 
-  function meterCard(label, used, total, fmt) {
+  function meterCard(label, used, total, fmt, summary) {
     const pct = total ? Math.min(100, Math.round(100 * used / total)) : 0;
-    return el('div', { class: 'mcard', title: `${fmt(used)} of ${fmt(total)} allocatable` },
-      el('div', { class: `mcard-num ${pct > 90 ? 'tone-bad' : pct > 70 ? 'tone-warn' : ''}`,
-                  text: `${pct}%` }),
+    const level = pct > 90 ? 'usage-over' : pct > 70 ? 'usage-warn' : '';
+    return el('div', { class: 'kpi', title: `${fmt(used)} of ${fmt(total)} allocatable` },
+      el('div', { class: 'kpi-top' }, el('span', { text: label }),
+        el('span', { text: summary(used, total) })),
+      el('div', { class: `kpi-num sm ${pct > 90 ? 'tone-bad' : pct > 70 ? 'tone-warn' : ''}`, text: `${pct}%` }),
       el('div', { class: 'meter' },
-        el('div', { class: `meter-fill ${pct > 90 ? 'usage-over' : pct > 70 ? 'usage-warn' : ''}`,
-                    style: `width:${pct}%` })),
-      el('div', { class: 'mcard-sub', text: `${fmt(used)} / ${fmt(total)}` }),
-      el('div', { class: 'mcard-label', text: label }));
+        el('div', { class: `meter-fill ${level}`, style: `width:${pct}%` })));
   }
 
   function renderCards(m) {
@@ -96,23 +107,25 @@ export function openMetrics() {
       }
     }
     cardsBox.replaceChildren(
-      meterCard('Cluster CPU', sum('cpu'), sum('cpuAlloc'), fmtCpu),
-      meterCard('Cluster memory', sum('mem'), sum('memAlloc'), fmtBytes),
-      numCard('Pods', pods.length),
-      numCard('Containers', containers),
+      meterCard('CPU', sum('cpu'), sum('cpuAlloc'), fmtCpu,
+        (u, a) => `${(u / 1000).toFixed(1)} of ${Math.round(a / 1000)} cores`),
+      meterCard('Memory', sum('mem'), sum('memAlloc'), fmtBytes,
+        (u, a) => `${fmtBytes(u).replace(/ GiB$/, '')} of ${fmtBytes(a)}`),
+      numCard('Pods', pods.length, '', '', `${containers} containers`),
       numCard('No requests', noReq, noReq ? 'warn' : 'muted',
-              'Containers without CPU + memory requests set'),
+              'Containers without CPU and memory requests set', 'CPU or memory'),
       numCard('No limits', noLim, noLim ? 'warn' : 'muted',
-              'Containers without CPU + memory limits set'));
+              'Containers without CPU and memory limits set', 'CPU or memory'));
   }
 
   // -- nodes -----------------------------------------------------------------
 
   function renderNodes(m) {
+    nodesMeta.textContent = `${m.nodes.length} node${m.nodes.length === 1 ? '' : 's'} · used of allocatable`;
     nodesBox.replaceChildren(el('table', { class: 'fs-table' },
       el('thead', {}, el('tr', {},
-        el('th', { text: 'Node' }), el('th', { text: 'CPU (used / allocatable)' }),
-        el('th', { text: 'Memory (used / allocatable)' }))),
+        el('th', { text: 'Node', style: 'width:28%' }), el('th', { text: 'CPU' }),
+        el('th', { text: 'Memory' }))),
       el('tbody', {}, ...m.nodes.map((n) => el('tr', {},
         el('td', { class: 'mono', text: n.name }),
         el('td', {}, bar(n.cpu, n.cpuAlloc, fmtCpu)),
@@ -202,8 +215,8 @@ export function openMetrics() {
         usageCell(r.cpu, r.cpuReq, r.cpuLim, r.cpuReqQ, r.cpuLimQ, r.cpuLimPct, fmtCpu),
         usageCell(r.mem, r.memReq, r.memLim, r.memReqQ, r.memLimQ, r.memLimPct, fmtBytes),
         el('td', { class: 'fs-actions' }, r.pod
-          ? el('button', { text: '📦', title: 'Pod details',
-                           onclick: (e) => { e.stopPropagation(); openPod(r.pod); } })
+          ? el('button', { title: 'Pod details', 'aria-label': 'Pod details',
+                           onclick: (e) => { e.stopPropagation(); openPod(r.pod); } }, icon('box', 15))
           : null)));
       if (expanded === r.target) {
         charts = {
@@ -220,9 +233,9 @@ export function openMetrics() {
     tableBox.replaceChildren(rows.length
       ? el('table', { class: 'fs-table' },
           el('thead', {}, el('tr', {},
-            el('th', { text: 'Container (ns/pod/name)' }),
-            el('th', { text: 'CPU (usage / request / limit)' }),
-            el('th', { text: 'Memory (usage / request / limit)' }),
+            el('th', { text: 'Container (namespace/pod/name)' }),
+            el('th', { text: 'CPU · usage / request / limit' }),
+            el('th', { text: 'Memory · usage / request / limit' }),
             el('th', { text: '' }))),
           el('tbody', {}, ...trs))
       : el('div', { class: 'muted pad', text: 'No containers match this filter.' }));
@@ -235,7 +248,7 @@ export function openMetrics() {
     const m = state.metrics;
     if (m.available === false) {
       notice.textContent =
-        'metrics.k8s.io is not available - install metrics-server to see CPU/memory usage. '
+        'metrics.k8s.io is not available. Install metrics-server to see CPU and memory usage; '
         + 'TifEra keeps working without it.';
       notice.classList.remove('hidden');
       content.classList.add('hidden');
@@ -249,14 +262,14 @@ export function openMetrics() {
     }
     notice.classList.add('hidden');
     content.classList.remove('hidden');
-    pollLine.textContent = m.ts ? `Last poll: ${fmtTime(m.ts)}` : '';
+    pollLine.textContent = m.ts ? `Usage from metrics-server · last poll ${fmtTime(m.ts)}` : '';
     renderCards(m);
     renderNodes(m);
     renderTable();
   }
 
   const onMetrics = () => { if (!closed) render(); };
-  addTab({ id: TAB_ID, title: '📊 Metrics', kind: 'metrics', el: body,
+  addTab({ id: TAB_ID, title: 'Metrics', icon: 'pulse', kind: 'metrics', el: body,
            restore: { kind: 'metrics' },
            onClose: () => { closed = true; off('metrics', onMetrics); destroyCharts(); } });
   on('metrics', onMetrics);

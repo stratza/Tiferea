@@ -147,6 +147,13 @@ def test_security_headers(store):
     assert r.headers["cache-control"] == "no-store"
 
 
+def test_vendored_fonts_are_served_as_woff2(store):
+    # The sign-in page needs them, so they are reachable without a session.
+    r = _client(store).get("/vendor/fonts/Geist-Variable.woff2")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "font/woff2"
+
+
 # -- auth endpoints ----------------------------------------------------------------
 
 def test_unknown_auth_state_refuses_setup_and_login(monkeypatch):

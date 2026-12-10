@@ -5,7 +5,7 @@
 
 import { el } from './util.js';
 
-const FONT = '10px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
+const FONT = '10.5px Geist, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 
 function themeColor(name) {
   return getComputedStyle(document.body).getPropertyValue(name).trim() || '#888';
@@ -57,9 +57,9 @@ export function timeChart({ fmtY = String, height = 120, compact = false } = {})
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const fg = themeColor('--fg');
+    const fg = themeColor('--accent');      // the series line
     const muted = themeColor('--muted');
-    const border = themeColor('--border');
+    const border = themeColor('--line');
     const tone = { warn: themeColor('--warn'), bad: themeColor('--bad') };
     const s = scale();
     ctx.font = FONT;
@@ -113,7 +113,7 @@ export function timeChart({ fmtY = String, height = 120, compact = false } = {})
       ctx.lineTo(s.x(samples[samples.length - 1][0]), h - pad.b);
       ctx.lineTo(s.x(samples[0][0]), h - pad.b);
       ctx.closePath();
-      ctx.globalAlpha = 0.08;
+      ctx.globalAlpha = 0.12;
       ctx.fillStyle = fg;
       ctx.fill();
       ctx.globalAlpha = 1;

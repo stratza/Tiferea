@@ -3,6 +3,7 @@
 // this drives the UI and the login flow.
 
 import { $, api, el, rotateClientId, toast } from './util.js';
+import { avatarTone, icon, initials, logoMark } from './icons.js';
 
 let onReady = null;
 
@@ -11,7 +12,7 @@ function gate() { return $('#auth-gate'); }
 function shell(title, sub, ...children) {
   gate().replaceChildren(
     el('div', { class: 'auth-card' },
-      el('div', { class: 'auth-brand', text: 'TifEra' }),
+      el('div', { class: 'auth-brand' }, logoMark(24), 'TifEra'),
       el('h2', { text: title }),
       sub ? el('p', { class: 'auth-sub muted', text: sub }) : null,
       ...children));
@@ -29,7 +30,6 @@ function proceed(user, fresh = false) {
   state_set(user);
   gate().classList.add('hidden');
   $('#app').classList.remove('hidden');
-  $('#statusbar').classList.remove('hidden');
   onReady?.(user);
 }
 
@@ -141,17 +141,59 @@ async function signOutEverywhere() {
   } catch (e) { toast(`sign out everywhere failed: ${e.message}`, 'error'); }
 }
 
-// -- status-bar user menu ---------------------------------------------------
+// -- account menu (top bar) ---------------------------------------------------
+
+const ROLE_HINT = {
+  admin: 'Admin · full access, manages users',
+  operator: 'Operator · shells, files, logs and restarts',
+  viewer: 'Viewer · read-only, no shells or Secrets',
+};
 
 export function userMenu(user) {
   const admin = user.role === 'admin';
-  return el('span', { class: 'sb-user' },
-    el('span', { class: `sb-role role-${user.role}`, text: user.role }),
-    el('span', { class: 'sb-username', text: user.username }),
-    admin ? el('button', { class: 'sb-userbtn', title: 'Manage users', onclick: openUsers }, 'Users') : null,
-    user.anonymous ? null : el('button', { class: 'sb-userbtn', title: 'Sign out of every browser',
-                                           onclick: signOutEverywhere }, 'Sign out all'),
-    el('button', { class: 'sb-userbtn', title: 'Sign out', onclick: logout }, 'Sign out'));
+  const item = (ico, label, onclick, cls = '') => el('button', {
+    class: `menu-item ${cls}`, role: 'menuitem',
+    onclick: () => { close(); onclick(); },
+  }, icon(ico, 15), label);
+
+  const menu = el('div', { class: 'menu hidden', role: 'menu' },
+    el('div', { class: 'menu-head' },
+      el('span', { class: `avatar ${avatarTone(user.username)}`, text: initials(user.username) }),
+      el('div', {},
+        el('div', { class: 'menu-head-name', text: user.username }),
+        el('div', { class: 'menu-head-sub', text: ROLE_HINT[user.role] || user.role }))),
+    admin ? item('users', 'Manage users', openUsers) : null,
+    admin ? el('div', { class: 'menu-sep' }) : null,
+    user.anonymous ? null : item('power', 'Sign out everywhere', signOutEverywhere),
+    item('logout', 'Sign out', logout, 'danger'));
+
+  const btn = el('button', {
+    class: 'account-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+    title: 'Account', onclick: (e) => { e.stopPropagation(); toggle(); },
+  },
+  el('span', { class: `avatar ${avatarTone(user.username)}`, text: initials(user.username) }),
+  el('span', { class: 'account-name', text: user.username }),
+  el('span', { class: 'account-role', text: user.role.toUpperCase() }),
+  icon('chevronDown', 12));
+
+  function open() {
+    menu.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+  }
+  function close() {
+    menu.classList.add('hidden');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  function toggle() { if (menu.classList.contains('hidden')) open(); else close(); }
+  document.addEventListener('mousedown', (e) => {
+    if (!menu.classList.contains('hidden') && !wrap.contains(e.target)) close();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.classList.contains('hidden')) { close(); btn.focus(); }
+  });
+
+  const wrap = el('div', { class: 'account' }, btn, menu);
+  return wrap;
 }
 
 // -- admin: user management -------------------------------------------------
@@ -165,9 +207,12 @@ export async function openUsers() {
     try {
       const r = await api('/api/auth/users');
       list.replaceChildren(...r.users.map((u) => el('div', { class: 'user-row' },
+        el('span', { class: `avatar ${avatarTone(u.username)}`, text: initials(u.username) }),
         el('span', { class: 'user-name', text: u.username }),
         roleSelect(u),
-        el('button', { class: 'danger', title: 'Delete this user', onclick: () => del(u.username) }, 'Delete'))));
+        el('button', { class: 'danger icon-only', title: `Delete ${u.username}`,
+                       'aria-label': `Delete ${u.username}`, onclick: () => del(u.username) },
+          icon('trash', 15)))));
     } catch (e) { toast(`load users failed: ${e.message}`, 'error'); }
   }
   function roleSelect(u) {
@@ -203,15 +248,19 @@ export async function openUsers() {
 
   box.replaceChildren(
     el('div', { class: 'set-head' },
-      el('span', { text: 'Users' }),
-      el('button', { class: 'set-close', title: 'Close', onclick: () => overlay.classList.add('hidden') }, '×')),
-    el('div', { class: 'set-section' }, list),
+      el('span', { text: 'Users and access' }),
+      el('button', { class: 'set-close', title: 'Close', 'aria-label': 'Close',
+                     onclick: () => overlay.classList.add('hidden') }, icon('close', 16))),
     el('div', { class: 'set-section' },
-      el('h4', { text: 'Add user' }),
+      el('h4', { text: 'People' }), list),
+    el('div', { class: 'set-section' },
+      el('h4', { text: 'Add a user' }),
       el('div', { class: 'user-add' },
         field('Username', 'text', nu), field('Password', 'password', np),
         el('label', { class: 'auth-field' }, el('span', { text: 'Role' }), nr.el),
-        el('button', { class: 'primary', onclick: add }, 'Add'))));
+        el('button', { class: 'primary', onclick: add }, icon('plus', 14), 'Add user'))),
+    el('div', { class: 'set-foot', text: 'Users live in the tifera-auth Secret. '
+      + 'Anonymous viewing, the kubectl role and session length are set in Helm values.' }));
   overlay.classList.remove('hidden');
   load();
 }
