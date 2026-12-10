@@ -6,10 +6,16 @@ Open the console:
   → http://localhost:8080
 
 FIRST STEPS - read this once:
-Open the console and create the admin account (first run). After that, users
-sign in or continue as a read-only Viewer; roles Admin/Operator/Viewer are
-enforced server-side. TifEra terminates no TLS, so front any exposure beyond
-local port-forward with a TLS proxy (session cookies/passwords cross the wire).
+Open the console and create the admin account (first run) - do it right away:
+until an admin exists, whoever opens the console first claims it. After that
+users sign in; roles Admin/Operator/Viewer are enforced server-side.
+{{- if .Values.config.anonymousViewer }}
+Anonymous "Continue as Viewer" is ENABLED (config.anonymousViewer).
+{{- end }}
+The kubectl console requires the {{ .Values.config.kubectlMinRole }} role (it runs as TifEra's ServiceAccount).
+Auth state lives in Secret {{ include "tifera.authSecret" . }} in {{ .Release.Namespace }}.
+TifEra terminates no TLS, so front any exposure beyond local port-forward with
+a TLS proxy (session cookies/passwords cross the wire).
 {{- if not .Values.networkPolicy.enabled }}
 
 Consider enabling the NetworkPolicy:  --set networkPolicy.enabled=true

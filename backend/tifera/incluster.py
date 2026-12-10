@@ -5,6 +5,9 @@ called before the server binds a port; there is no flag or env var to bypass
 it. The K8s client is configured exclusively from in-cluster config.
 """
 
+import base64
+import functools
+import json
 import logging
 import os
 import sys
@@ -14,6 +17,24 @@ from kubernetes import client, config
 from . import config as cfg
 
 log = logging.getLogger("tifera.incluster")
+
+
+@functools.cache
+def own_service_account() -> tuple[str, str] | None:
+    """(namespace, name) of the ServiceAccount TifEra runs as, from the `sub`
+    claim of its mounted token ("system:serviceaccount:<ns>:<name>"). The
+    signature is irrelevant here - this is our own token, read only to learn
+    which pods share our identity. None if unreadable."""
+    try:
+        with open(cfg.SA_TOKEN_PATH, encoding="ascii") as f:
+            payload = f.read().strip().split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        prefix, ns, name = claims["sub"].rsplit(":", 2)
+        if prefix != "system:serviceaccount":
+            return None
+        return ns, name
+    except (OSError, IndexError, KeyError, ValueError, AttributeError):
+        return None
 
 _DIAGNOSTIC = """\
 ================================================================================
@@ -85,18 +106,19 @@ REQUIRED_ACCESS: list[tuple[str, str, str, str]] = [
       for r in ("pods", "services", "endpoints", "events", "nodes", "namespaces")],
     # Command-palette search + describe.
     *[(v, "", r, "") for v in ("get", "list")
-      for r in ("configmaps", "secrets")],
+      for r in (("configmaps", "secrets") if cfg.LIST_SECRETS else ("configmaps",))],
     *[(v, "apps", r, "") for v in ("get", "list")
       for r in ("deployments", "statefulsets", "daemonsets", "replicasets")],
     # YAML apply / edit from the console (update verb).
     ("update", "", "configmaps", ""),
     ("update", "", "services", ""),
     *[("update", "apps", r, "") for r in ("deployments", "statefulsets", "daemonsets")],
-    # WebSocket clients connect exec/portforward with GET, SPDY with POST -
-    # checking only "create" once hid a 403 on every exec-based feature.
+    # WebSocket clients connect exec with GET, SPDY with POST - checking
+    # only "create" once hid a 403 on every exec-based feature.
+    # (No pods/attach or pods/portforward: nothing uses them, and
+    # port-forward to any pod is a lateral-movement primitive.)
     ("get", "", "pods", "exec"),
     ("create", "", "pods", "exec"),
-    ("get", "", "pods", "portforward"),
     ("patch", "", "pods", "ephemeralcontainers"),
     ("get", "", "pods", "log"),
     ("delete", "", "pods", ""),

@@ -11,6 +11,12 @@ import threading
 
 log = logging.getLogger("tifera.broadcast")
 
+# Queued in place of a subscriber's backlog when it overflows; the events
+# handler answers it with a full fresh snapshot. Dropping individual deltas
+# (a pod delete, a presence change) left the client wrong until the next
+# full snapshot.
+RESYNC = {"type": "_resync"}
+
 
 class Broadcaster:
     def __init__(self) -> None:
@@ -49,8 +55,12 @@ class Broadcaster:
             try:
                 q.put_nowait(message)
             except asyncio.QueueFull:
-                # Slow consumer: drop the message rather than stall everyone.
-                log.warning("dropping event for slow events subscriber")
+                # Slow consumer: never stall everyone. Discard its backlog and
+                # make it resync from a snapshot instead.
+                log.warning("events subscriber fell behind - forcing a resync")
+                while not q.empty():
+                    q.get_nowait()
+                q.put_nowait(RESYNC)
 
 
 broadcaster = Broadcaster()

@@ -1,0 +1,17 @@
+# Keeps the pinned supply chain current: base-image digests, the hashed
+# Python lock and the workflow actions. (kubectl is pinned with checksums in
+# backend/Dockerfile and bumped by hand at release time.)
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

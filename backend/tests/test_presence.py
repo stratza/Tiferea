@@ -10,19 +10,23 @@ def test_target_key():
 
 def test_presence_isolation_and_warnings():
     reg = PresenceRegistry()
-    reg.add("s1", "ns", "pod", "app", "client-alice", "alice")
-    reg.add("s2", "ns", "pod", "app", "client-alice", "alice")   # same dev, 2 tabs
-    reg.add("s3", "ns", "pod", "app", "client-bob", "bob")
+    reg.add("s1", "ns", "pod", "app", "alice")
+    reg.add("s2", "ns", "pod", "app", "alice")   # same user, 2 tabs
+    reg.add("s3", "ns", "pod", "app", "bob")
 
     target = target_key("ns", "pod", "app")
     assert len(reg.sessions_for(target)) == 3  # badge counts all
 
-    # Same-client sessions are counted but not warned about.
-    others = reg.others_on(target, "client-alice")
-    assert [e["clientName"] for e in others] == ["bob"]
+    # Same-user sessions are counted but not warned about.
+    others = reg.others_on(target, "alice")
+    assert [e["owner"] for e in others] == ["bob"]
+
+    # Presence never carries the browser's client ID (it used to be enough
+    # to reattach to someone else's session).
+    assert all("clientId" not in e for e in reg.sessions_for(target))
 
     reg.remove("s3")
-    assert reg.others_on(target, "client-alice") == []
+    assert reg.others_on(target, "alice") == []
 
     snap = reg.snapshot()
     assert set(snap.keys()) == {target}

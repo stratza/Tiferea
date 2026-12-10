@@ -4,6 +4,171 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Fixes every finding of the code review in `CODE_REVIEW.md`. Read **Changed**
+before upgrading: several defaults are now stricter.
+
+### Changed
+- **Anonymous "Continue as Viewer" is off by default.** It was always on, so
+  anyone who could reach the Service could read workload specs without an
+  account. It is now opt-in with `TIFERA_ANONYMOUS_VIEWER=1` (Helm
+  `config.anonymousViewer: true`). With it off, the login page hides the
+  button and the server refuses anonymous tokens, including ones issued
+  before the upgrade.
+- **The kubectl console is admin-only by default.** It runs as TifEra's
+  ServiceAccount, which can read every Secret the ClusterRole allows,
+  including TifEra's own `tifera-auth` Secret with the session-signing key.
+  Any Operator could therefore mint an Admin cookie. The minimum role is now
+  `TIFERA_KUBECTL_MIN_ROLE` (Helm `config.kubectlMinRole`): `admin` by
+  default, or `operator` to restore the old behaviour knowingly. The server
+  enforces it on `/ws/kubectl`, and the UI hides the console from roles that
+  lack it.
+- **TifEra's own pods, namespace and recordings are admin-only.** A shell,
+  file browser or debug container in a pod that runs as TifEra's
+  ServiceAccount exposes the same token. Operators now get 403 for:
+  terminals, joins and reattaches, file operations and debug containers on
+  such pods; YAML apply in TifEra's namespace; and recordings of sessions in
+  that namespace.
+- **Viewers see less.** Describe output for viewers redacts ConfigMap
+  `data`/`binaryData` and literal container `env[].value`, including inside
+  the last-applied annotation. Presence no longer tells viewers who holds a
+  shell or what its session ID is, only that one exists. Viewers no longer
+  receive editor events (file paths), and the topology mounts view no longer
+  shows them Secret volume names.
+- **RBAC trimmed.** The ClusterRole no longer grants `pods/attach` or
+  `pods/portforward`: nothing used them, and port-forward to any pod is a
+  lateral-movement primitive. The auth Role no longer grants `patch`. The new
+  Helm `rbac.allowSecrets: false` (env `TIFERA_LIST_SECRETS=0`) drops
+  cluster-wide Secret access. RBAC cannot grant "names only", so leaving it on
+  means read access to every Secret value; with it off the palette lists no
+  Secrets.
+- **`TIFERA_REPLAY_CHUNKS` is replaced by `TIFERA_REPLAY_BYTES`** (default
+  2 MiB). The reattach replay buffer is now bounded in bytes.
+  `TIFERA_UPLOAD_CHUNK_LIMIT` is now configurable, and its default dropped
+  from 64 MiB to 16 MiB (the UI sends 8 MiB chunks).
+- **`/docs`, `/redoc` and `/openapi.json` are gone.** They sat outside the
+  `/api/` auth gate and published the whole API surface to anyone who could
+  reach the Service. Swagger UI never rendered under the CSP anyway.
+
+### Security
+- **A transient error reading the auth Secret reopened first-run setup.**
+  Any read failure (API timeout, RBAC hiccup, malformed Secret) left the store
+  "not set up". The first visitor could then create an admin, and that write
+  replaced the real user table. Auth now has three states: unknown, absent
+  and ready. Only a 404 means "absent". Setup only creates the Secret, never
+  replaces it, and a 409 resolves to "already set up". Until the state is
+  known, setup and login return 503 while a background loader retries with
+  backoff. The UI shows a "sign-in temporarily unavailable" screen instead of
+  the setup form.
+- **Operators could take over other users' terminals.** Reattach and join
+  checked a browser-chosen client ID that every console receives in presence
+  broadcasts. Sessions are now owned by the authenticated username. Reattach
+  is owner-only. Join works only while the owner shares the session.
+  Presence no longer carries client IDs.
+- **Unauthenticated login requests could freeze the server.** scrypt ran on
+  the event loop, so a burst of logins stalled every console. Hashing now
+  runs on worker threads with bounded concurrency (busy → 503). Failed
+  sign-ins are throttled per IP and per username with growing delays (429 +
+  `Retry-After`). Unknown usernames cost a dummy hash, so response time no
+  longer reveals which accounts exist.
+- **Secret values leaked through `last-applied-configuration`.** Describe
+  masked `data`/`stringData` but returned the kubectl annotation that holds
+  the same values in plain JSON. The annotation is now parsed and masked, or
+  replaced entirely if it cannot be parsed.
+- **Sessions could not be revoked.** Tokens stayed valid until they expired,
+  even after sign-out. Sign-out now revokes the token. Changing a password,
+  or using the new **Sign out all**, invalidates every token of that user,
+  as do role changes and removal. Open terminal, kubectl, log and event
+  sockets re-check their session every 15 s and close with code 4401 once it
+  is revoked.
+- **File paths starting with `-` were parsed as options.** `ls`, `cat`,
+  `rm`, `mv`, `chmod` and `tar` received user paths without `--`, so a file
+  named `-r` could not be handled correctly. Every path is now passed after
+  `--`, and `chmod` modes are validated.
+- **The upload size limit trusted the client.** It checked only the `total`
+  query parameter; omitting it allowed unlimited appends. The server now
+  counts the bytes it actually received per upload (starting from the
+  existing file size when it resumes) and caps each request body.
+- **The action log attributed shells and kubectl consoles to self-declared
+  names.** It now records the authenticated username, and logs logins and
+  shared-session joins.
+- **Supply chain.** kubectl is pinned (v1.37.4) and verified against
+  checksums committed in the Dockerfile. It used to be "latest stable" and
+  unverified. Base images are pinned by digest. The image and CI install from
+  a hashed lock file (`backend/requirements.lock`). Dependabot keeps all three
+  current.
+- Usernames are restricted to `[A-Za-z0-9._@-]{1,64}`. The CSP adds
+  `frame-ancestors 'none'; base-uri 'none'; form-action 'self'`. The server
+  sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on
+  `/api/`. The browser's client ID is rotated at every sign-in.
+
+### Fixed
+- **Auth changes were applied in memory before they were saved.** A failed
+  Secret write left users, roles or passwords changed in memory but not in
+  the cluster, and the change was lost on restart. Changes are now written
+  first and swapped in only after the write succeeds. Writes are serialized
+  without blocking token checks.
+- **More blocking work on the event loop.** Action-log writes (SQLite commit
+  per entry), killing a kubectl shell, terminal stdin and resize, and Secret
+  writes in user management all ran on the loop. Action-log writes are now
+  queued to a writer thread, and the rest run on worker threads.
+- **Liveness probes could fail under load.** `/healthz`, `/readyz` and
+  `/metrics` were sync routes that shared the default thread pool (sized
+  from the node's CPU count) with long downloads and execs, so a busy
+  console could get the pod killed. The probes are now async. The pool is
+  sized explicitly (`TIFERA_THREADPOOL`, default 100).
+- **Terminal output could exhaust memory.** The replay buffer was bounded by
+  chunk count, not bytes, and the per-browser output queue was unbounded.
+  Now the replay buffer is byte-bounded and each socket has an 8 MiB backlog
+  (`TIFERA_WS_BACKLOG_BYTES`). A browser that falls behind on a terminal is
+  disconnected (4408) and reattaches automatically with the replay, so it
+  cannot stall a shared PTY. Logs and the kubectl console apply backpressure
+  instead. Reattaching also clears the screen before the replay, which
+  removes the duplicated output.
+- **Log download loaded the whole log into memory.** It is now streamed.
+- **The cluster-wide events feed was not the latest.** It returned the first
+  500 events in name order. It now pages through events (up to 20k), returns
+  the newest 500 and caches results for 10 s.
+- **The pod inventory re-listed the whole cluster every 5 minutes.** The
+  watch now resumes from its resource version with bookmarks. It re-lists
+  only after 410 Gone or an error.
+- **Dropped broadcast events desynced consoles silently.** A slow `/ws/events`
+  subscriber whose queue overflowed lost pod deletes or presence changes for
+  good. Overflow now clears its queue and sends a fresh snapshot.
+- **Terminals corrupted multibyte characters and binary pastes.** Input and
+  output were decoded per WebSocket frame. Bytes now pass through unchanged
+  (`binary=True`).
+- **A lost exec status counted as success.** A write cut off mid-stream
+  could report "saved". A missing exit status is now a failure. A download
+  that fails before sending anything returns an error instead of an empty
+  200, and a stream that ends with a non-zero exit is logged.
+- **The action log grew without bound.** Entries older than 90 days are
+  pruned (`TIFERA_ACTIONLOG_RETENTION_DAYS`). Export streams every row; it
+  used to stop silently at 100k. `limit` is clamped, since `-1` meant
+  unlimited. SQLite waits for locks instead of failing.
+- Recordings store terminal resizes, so playback of wide sessions no longer
+  wraps. Topology no longer invents a Deployment for a standalone ReplicaSet
+  (it now checks `pod-template-hash`). Debug containers detect container-level
+  `runAsNonRoot` and namespaces that enforce Pod Security `restricted`.
+  Downloads are logged when they end, with the bytes sent and whether they
+  completed. Per-user caps apply to terminal sessions (32) and kubectl
+  consoles (4).
+- Stale "no authentication" statements removed from the startup log, the
+  config docstring and deploy comments.
+
+### Added
+- `POST /api/auth/signout-all` and a **Sign out all** button.
+- Helm values `config.anonymousViewer`, `kubectlMinRole`, `authSecretName`
+  (the auth Role's `resourceNames` now follows it), `sessionTTLSeconds`,
+  `maxSessionsPerUser`, `maxKubectlPerUser`, `actionLogRetentionDays`, and
+  `rbac.allowSecrets`.
+- CI runs ruff, `helm lint`/`helm template`, an RBAC drift check (manifest
+  vs chart vs `REQUIRED_ACCESS`) and a version-consistency check. The release
+  now fails, instead of warning, on any version mismatch. New tests cover
+  route roles, auth failure modes, terminal ownership, fsops argv, masking,
+  the inventory watch and broadcaster resync (19 → 71 tests).
+
 ## [0.3.5] - 2026-07-22
 
 ### Fixed

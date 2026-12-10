@@ -16,7 +16,7 @@ def test_refuses_to_start_outside_cluster():
 
     started = time.monotonic()
     proc = subprocess.run([sys.executable, "-m", "tifera"],
-                          capture_output=True, env=env, timeout=30)
+                          check=False, capture_output=True, env=env, timeout=30)
     elapsed = time.monotonic() - started
 
     assert proc.returncode != 0

@@ -29,15 +29,41 @@ deploy/helm/tifera   Helm chart (same contract, configurable)
 
 ```sh
 python -m venv .venv && . .venv/bin/activate   # or Scripts\activate on Windows
-pip install -r backend/requirements.txt pytest
+pip install --require-hashes -r backend/requirements.lock
+pip install pytest httpx ruff
 PYTHONPATH=backend pytest backend/tests -q     # must pass
+ruff check backend .github/scripts             # must pass (config: ruff.toml)
 ```
 
 Frontend has no build step. Syntax-check with:
 
 ```sh
-for f in backend/static/js/*.js; do cp "$f" /tmp/check.mjs; node --check /tmp/check.mjs; done
+for f in backend/static/js/*.js; do node --input-type=module --check < "$f" || echo "FAIL $f"; done
 ```
+
+CI also runs two consistency checks you can run locally:
+
+```sh
+PYTHONPATH=backend python .github/scripts/check_rbac.py deploy/tifera.yaml   # + rendered chart in CI
+python .github/scripts/check_versions.py
+```
+
+### Dependencies
+
+`backend/requirements.txt` lists direct dependencies with lower bounds;
+`backend/requirements.lock` pins every transitive dependency with hashes and
+is what the image and CI install. After changing `requirements.txt`,
+regenerate the lock (needs [uv](https://docs.astral.sh/uv/)):
+
+```sh
+cd backend
+uv pip compile requirements.txt --universal --python-version 3.12 \
+  --generate-hashes --no-header -o requirements.lock
+```
+
+(then restore the comment header at the top). kubectl and the base images are
+pinned in `backend/Dockerfile`. Bump kubectl together with its two published
+checksums (`https://dl.k8s.io/release/<ver>/bin/linux/<arch>/kubectl.sha256`).
 
 ## Running against a real cluster
 
@@ -67,6 +93,10 @@ on the node.
   the chart template in `deploy/helm/tifera`, and
   `incluster.py::REQUIRED_ACCESS` (the self-check - test the verbs the code
   *actually uses*; WebSocket exec is `get`, SPDY is `create`).
+  `.github/scripts/check_rbac.py` fails CI when they disagree.
+- **New routes need a role decision.** `backend/tests/test_app.py` lists
+  every REST route and WebSocket with its required role and fails on an
+  unlisted one.
 - **Gate every sensitive endpoint by role.** New REST routes and WebSockets
   must be reachable only at the right role (viewer/operator/admin) - the
   `auth_gate` middleware and the per-WS `_ws_user` check in `app.py` are the
@@ -84,9 +114,10 @@ on the node.
 ## Pull requests
 
 - One logical change per PR; explain the *why*, not just the what.
-- `PYTHONPATH=backend pytest backend/tests -q` and the JS syntax check must
-  pass (CI runs both, plus a Docker build that asserts the outside-cluster
-  refusal).
+- `PYTHONPATH=backend pytest backend/tests -q`, `ruff check` and the JS
+  syntax check must pass. CI runs them, plus `helm lint`/`helm template`, the
+  RBAC drift and version checks, and a Docker build that asserts the
+  outside-cluster refusal.
 - Update `CHANGELOG.md` under **Unreleased**.
 
 ## Cutting a release

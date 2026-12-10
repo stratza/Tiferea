@@ -1,8 +1,8 @@
 // TifEra console bootstrap. Authentication runs first; the rest of the app is
 // wired only after a session exists (boot), and gated by role.
 
-import { $, client, el, setClientName, toast } from './util.js';
-import { canOperate, connect, isViewer, on, state } from './state.js';
+import { $, el, setClientName, toast } from './util.js';
+import { canKubectl, canOperate, connect, isMine, isViewer, on, state } from './state.js';
 import * as tree from './tree.js';
 import { broadcastLine, refreshThemes } from './terminal.js';
 import { openMetrics } from './metricsview.js';
@@ -45,6 +45,9 @@ function boot(user) {
     $('#search-trigger')?.querySelector('.search-text')
       ?.replaceChildren(document.createTextNode('Search pods & views…'));
   }
+  // The kubectl console runs as TifEra's ServiceAccount: admin-only unless
+  // the server lowers TIFERA_KUBECTL_MIN_ROLE.
+  if (!canKubectl()) document.querySelector('[data-open="kubectl"]')?.classList.add('hidden');
 
   initSidebarResize();
 
@@ -138,11 +141,11 @@ function wireStatusBar() {
 
   const knownShared = new Set();
   on('presence', (m) => {
-    const shared = (m.sessions || []).filter((s) => s.shared && s.clientId !== client.id);
+    const shared = (m.sessions || []).filter((s) => s.shared && !isMine(s));
     const ids = new Set(shared.map((s) => s.sessionId));
     for (const s of shared) {
       if (!knownShared.has(s.sessionId) && canOperate()) {
-        toast(`${s.clientName || s.clientId.slice(0, 6)} is sharing a shell in ${m.target} - `
+        toast(`${s.owner || s.clientName || 'someone'} is sharing a shell in ${m.target} - `
               + 'click "join" in the tree to collaborate', 'info', 6000);
       }
     }

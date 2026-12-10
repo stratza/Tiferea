@@ -57,6 +57,25 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            {{- if not (has .Values.config.kubectlMinRole (list "operator" "admin")) }}
+            {{- fail "config.kubectlMinRole must be operator or admin" }}
+            {{- end }}
+            - name: TIFERA_AUTH_SECRET
+              value: {{ include "tifera.authSecret" . | quote }}
+            - name: TIFERA_SESSION_TTL
+              value: {{ .Values.config.sessionTTLSeconds | quote }}
+            - name: TIFERA_ANONYMOUS_VIEWER
+              value: {{ ternary "1" "0" .Values.config.anonymousViewer | quote }}
+            - name: TIFERA_KUBECTL_MIN_ROLE
+              value: {{ .Values.config.kubectlMinRole | quote }}
+            - name: TIFERA_LIST_SECRETS
+              value: {{ ternary "1" "0" .Values.rbac.allowSecrets | quote }}
+            - name: TIFERA_MAX_SESSIONS_PER_USER
+              value: {{ .Values.config.maxSessionsPerUser | quote }}
+            - name: TIFERA_MAX_KUBECTL_PER_USER
+              value: {{ .Values.config.maxKubectlPerUser | quote }}
+            - name: TIFERA_ACTIONLOG_RETENTION_DAYS
+              value: {{ .Values.config.actionLogRetentionDays | quote }}
             - name: TIFERA_IDLE_TIMEOUT
               value: {{ .Values.config.idleTimeoutSeconds | quote }}
             - name: TIFERA_RECONNECT_GRACE

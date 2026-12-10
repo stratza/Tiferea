@@ -3,6 +3,7 @@
 // TifEra's ServiceAccount.
 
 import { el, qsClient, toast, wsUrl } from './util.js';
+import { state } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { termTheme } from './terminal.js';
 
@@ -15,7 +16,7 @@ export function openKubectl() {
 
   const banner = el('div', { class: 'term-banner' },
     'kubectl console - runs as TifEra\'s ServiceAccount, bounded by its RBAC '
-    + '(not cluster-admin). Try: ',
+    + '(not cluster-admin, but it can read every Secret that account can). Try: ',
     el('code', { text: 'kubectl get pods -A' }));
 
   const searchInput = el('input', {
@@ -77,7 +78,14 @@ export function openKubectl() {
         term.write(new Uint8Array(e.data));
       }
     };
-    ws.onclose = () => { if (!exited && !deliberate) statusLine('connection closed'); };
+    ws.onclose = (ev) => {
+      if (exited || deliberate) return;
+      if (ev.code === 4401) {
+        exited = true;
+        statusLine(`not permitted - the kubectl console requires the ${state.kubectlRole} role `
+                   + '(or your session was revoked)');
+      } else statusLine('connection closed');
+    };
   }
   function reconnect() { deliberate = false; term.clear(); connect(); }
 

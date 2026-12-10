@@ -87,7 +87,7 @@ class MetricsPoller:
         while True:
             try:
                 self._poll(co, v1)
-            except Exception:  # noqa: BLE001 - this is the whole poll loop;
+            except Exception:
                 # one bad response must not stop metrics forever.
                 log.exception("metrics poll iteration failed")
             # Slow retry cadence while metrics-server is missing.

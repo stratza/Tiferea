@@ -1,15 +1,20 @@
 """Interactive shell sessions (the core feature).
 
 A Session owns one `pods/exec` PTY stream against the K8s API. Sessions are
-fully isolated per client: each has its own exec stream, PTY size,
-scrollback buffer and lifecycle, and is retrievable only by the client that
-opened it (keyed client ID + session ID).
+isolated per user: each has its own exec stream, PTY size, scrollback buffer
+and lifecycle, and only its owner - the authenticated username, never a
+browser-chosen ID - may reattach to it. Others may join only while the owner
+shares it.
 
 The session outlives the browser WebSocket: on drop, the PTY keeps running
 for RECONNECT_GRACE_SECONDS and the scrollback buffer is replayed on
 reattach. Sessions with no input/output for IDLE_TIMEOUT_SECONDS are closed.
+
+The exec stream is binary end to end: decoding each WebSocket frame as UTF-8
+corrupted any multibyte character split across a frame boundary.
 """
 
+import codecs
 import glob
 import json
 import logging
@@ -39,6 +44,16 @@ class ShellNotFound(RuntimeError):
     ephemeral debug-container fallback when it sees this."""
 
 
+class SessionLimit(RuntimeError):
+    """The user already holds MAX_SESSIONS_PER_USER sessions."""
+
+
+def _text(raw) -> str:
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return raw or ""
+
+
 def _open_exec(namespace: str, pod: str, container: str, shell: str):
     """Open a TTY exec stream running `shell`; raise ShellNotFound if the
     kubelet rejects it (typically: executable not found)."""
@@ -46,7 +61,7 @@ def _open_exec(namespace: str, pod: str, container: str, shell: str):
     ws = stream(v1.connect_get_namespaced_pod_exec, pod, namespace,
                 container=container, command=[shell],
                 stdin=True, stdout=True, stderr=True, tty=True,
-                _preload_content=False)
+                binary=True, _preload_content=False)
     # A missing binary is reported on the error channel moments after the
     # handshake; wait briefly so the caller can try the next candidate.
     deadline = time.monotonic() + 1.0
@@ -54,7 +69,7 @@ def _open_exec(namespace: str, pod: str, container: str, shell: str):
         ws.update(timeout=0.1)
         if not ws.is_open():
             try:
-                reason = ws.read_channel(ERROR_CHANNEL) or ""
+                reason = _text(ws.read_channel(ERROR_CHANNEL))
             except Exception:  # noqa: BLE001
                 reason = ""
             raise ShellNotFound(f"{shell}: {reason.strip() or 'exec stream closed immediately'}")
@@ -65,39 +80,42 @@ def _open_exec(namespace: str, pod: str, container: str, shell: str):
 
 class Session:
     def __init__(self, ws, *, namespace: str, pod: str, container: str,
-                 shell: str, client_id: str, client_name: str, client_ip: str) -> None:
+                 shell: str, owner: str, client_id: str, client_ip: str) -> None:
         self.id = uuid.uuid4().hex[:16]
         self.namespace = namespace
         self.pod = pod
         self.container = container
         self.target = target_key(namespace, pod, container)
         self.shell = shell
-        self.client_id = client_id
-        self.client_name = client_name
+        self.owner = owner              # authenticated username
+        self.client_id = client_id      # browser instance, for the log only
         self.client_ip = client_ip
         self.created_at = time.time()
         self.last_activity = time.time()
         self.exit_message = ""
         self.closed = threading.Event()
         self.detached_at: float | None = time.time()  # no console attached yet
-        self.shared = False   # collaborative: other clients may join (feature 1)
+        self.shared = False   # collaborative: other users may join (feature 1)
         self._ws = ws
         self._send_lock = threading.Lock()
-        self._buffer: deque[bytes] = deque(maxlen=cfg.SCROLLBACK_CHUNKS)
+        self._buffer: deque[bytes] = deque()
+        self._buffer_bytes = 0
         self._sinks: dict[str, Sink] = {}   # attach handle -> console feed
         self._sink_lock = threading.Lock()
         self._thread = threading.Thread(target=self._pump, name=f"term-{self.id}", daemon=True)
         self._cast = None
+        self._cast_lock = threading.Lock()   # pump ("o") and resize ("r") both write
+        self._cast_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         if cfg.RECORD_SESSIONS:  # cast v2 file format
             try:
                 cast_dir = os.path.join(cfg.DATA_DIR, "casts")
                 os.makedirs(cast_dir, exist_ok=True)
-                self._cast = open(os.path.join(cast_dir, f"{int(self.created_at)}-{self.id}.cast"),
+                self._cast = open(os.path.join(cast_dir, f"{int(self.created_at)}-{self.id}.cast"),  # noqa: SIM115 - lives as long as the session
                                   "w", encoding="utf-8")
                 self._cast.write(json.dumps({
                     "version": 2, "width": 80, "height": 24,
                     "timestamp": int(self.created_at),
-                    "title": f"{self.target} ({client_name or client_id})"}) + "\n")
+                    "title": f"{self.target} ({owner})"}) + "\n")
             except OSError as exc:
                 log.warning("session recording disabled for %s: %s", self.id, exc)
                 self._cast = None
@@ -131,38 +149,40 @@ class Session:
         with self._sink_lock:
             return len(self._sinks)
 
-    def set_shared(self, on: bool) -> None:
+    def set_shared(self, on: bool, by: str) -> None:
         """Owner toggles collaboration. Shared sessions can be joined by any
-        client and everyone attached can type (tmux-style shared control)."""
+        operator and everyone attached can type (tmux-style shared control)."""
         self.shared = on
         self._announce_participants()
         actionlog.record(
             "shell_share" if on else "shell_unshare",
-            client_id=self.client_id, client_name=self.client_name,
+            client_id=self.client_id, client_name=by,
             client_ip=self.client_ip, namespace=self.namespace, pod=self.pod,
             container=self.container, detail=json.dumps({"sessionId": self.id}))
 
     def _announce_participants(self) -> None:
         presence.set_shared(self.id, self.shared, self.participant_count())
 
-    # -- browser -> PTY ---------------------------------------------------
+    # -- browser -> PTY (blocking: callers run these off the event loop) ---
 
     def write_stdin(self, data: bytes) -> None:
         self.last_activity = time.time()
         try:
             with self._send_lock:
-                self._ws.write_stdin(data.decode("utf-8", "replace"))
+                self._ws.write_stdin(bytes(data))
         except Exception:  # noqa: BLE001 - session is closing; exit follows
             pass
 
     def resize(self, cols: int, rows: int) -> None:
         # Applies only to this session's own PTY.
+        cols, rows = max(1, min(cols, 1000)), max(1, min(rows, 1000))
         try:
             with self._send_lock:
                 self._ws.write_channel(
-                    RESIZE_CHANNEL, json.dumps({"Width": cols, "Height": rows}))
+                    RESIZE_CHANNEL, json.dumps({"Width": cols, "Height": rows}).encode())
         except Exception:  # noqa: BLE001
             pass
+        self._record("r", f"{cols}x{rows}")
 
     def close(self, reason: str) -> None:
         if not self.exit_message:
@@ -185,20 +205,20 @@ class Session:
         try:
             while ws.is_open():
                 ws.update(timeout=1)
-                out = ""
+                out = b""
                 if ws.peek_stdout():
                     out += ws.read_stdout()
                 if ws.peek_stderr():
                     out += ws.read_stderr()
                 if out:
                     self.last_activity = time.time()
-                    self._emit(out.encode("utf-8", "replace"))
+                    self._emit(out)
         except Exception as exc:  # noqa: BLE001
             if not self.exit_message:
                 self.exit_message = f"exec stream error: {exc}"
         if not self.exit_message:
             try:
-                status = json.loads(ws.read_channel(ERROR_CHANNEL) or "{}")
+                status = json.loads(_text(ws.read_channel(ERROR_CHANNEL)) or "{}")
                 self.exit_message = (status.get("message") or "shell exited"
                                      if status.get("status") != "Success" else "shell exited")
             except Exception:  # noqa: BLE001
@@ -207,28 +227,51 @@ class Session:
 
     def _emit(self, chunk: bytes) -> None:
         with self._sink_lock:
-            self._buffer.append(chunk)
+            self._remember(chunk)
             sinks = list(self._sinks.values())
-        if self._cast:
-            try:
-                self._cast.write(json.dumps(
-                    [round(time.time() - self.created_at, 6), "o",
-                     chunk.decode("utf-8", "replace")]) + "\n")
-            except (OSError, ValueError):
-                pass
+        self._record("o", self._cast_decoder.decode(chunk))
         for sink in sinks:
             sink(chunk)
 
+    def _remember(self, chunk: bytes) -> None:
+        """Append to the replay buffer, keeping at most REPLAY_BYTES."""
+        limit = max(cfg.REPLAY_BYTES, 1)
+        if len(chunk) >= limit:
+            self._buffer.clear()
+            chunk = chunk[-limit:]
+            self._buffer_bytes = 0
+        self._buffer.append(chunk)
+        self._buffer_bytes += len(chunk)
+        while self._buffer_bytes > limit and len(self._buffer) > 1:
+            self._buffer_bytes -= len(self._buffer.popleft())
+
+    def replay_size(self) -> int:
+        with self._sink_lock:
+            return self._buffer_bytes
+
+    def _record(self, kind: str, data: str) -> None:
+        if not self._cast or not data:
+            return
+        line = json.dumps([round(time.time() - self.created_at, 6), kind, data]) + "\n"
+        with self._cast_lock:
+            try:
+                if self._cast:
+                    self._cast.write(line)
+            except (OSError, ValueError):
+                pass
+
     def _finalize(self) -> None:
         self.closed.set()
-        if self._cast:
-            try:
-                self._cast.close()
-            except OSError:
-                pass
+        with self._cast_lock:
+            if self._cast:
+                try:
+                    self._cast.close()
+                except OSError:
+                    pass
+                self._cast = None
         presence.remove(self.id)
         actionlog.record(
-            "shell_close", client_id=self.client_id, client_name=self.client_name,
+            "shell_close", client_id=self.client_id, client_name=self.owner,
             client_ip=self.client_ip, namespace=self.namespace, pod=self.pod,
             container=self.container,
             detail=json.dumps({"sessionId": self.id, "reason": self.exit_message,
@@ -267,8 +310,11 @@ class SessionManager:
         self._stop.set()
 
     def create(self, namespace: str, pod: str, container: str, *,
-               client_id: str, client_name: str, client_ip: str,
+               owner: str, client_id: str, client_ip: str,
                shell: str | None = None) -> Session:
+        if self.count_for(owner) >= cfg.MAX_SESSIONS_PER_USER:
+            raise SessionLimit(f"you already have {cfg.MAX_SESSIONS_PER_USER} open "
+                               "sessions - close some first")
         # Auto-detection order bash -> sh -> ash, user-overridable.
         candidates = (shell,) if shell else cfg.SHELL_CANDIDATES
         ws = None
@@ -284,40 +330,45 @@ class SessionManager:
                 f"no usable shell in {target_key(namespace, pod, container)} "
                 f"(tried {', '.join(candidates)}) - last error: {last_error}")
         session = Session(ws, namespace=namespace, pod=pod, container=container,
-                          shell=candidate, client_id=client_id,
-                          client_name=client_name, client_ip=client_ip)
+                          shell=candidate, owner=owner, client_id=client_id,
+                          client_ip=client_ip)
         with self._lock:
             self._sessions[session.id] = session
         session._thread.start()
-        presence.add(session.id, namespace, pod, container, client_id, client_name)
+        presence.add(session.id, namespace, pod, container, owner)
         actionlog.record(
-            "shell_open", client_id=client_id, client_name=client_name,
+            "shell_open", client_id=client_id, client_name=owner,
             client_ip=client_ip, namespace=namespace, pod=pod, container=container,
             detail=json.dumps({"sessionId": session.id, "shell": candidate}))
         log.info("session %s opened by %s (%s) on %s [%s]",
-                 session.id, client_name or client_id, client_ip, session.target, candidate)
+                 session.id, owner, client_ip, session.target, candidate)
         return session
 
     def count(self) -> int:
         with self._lock:
             return len(self._sessions)
 
-    def get(self, session_id: str, client_id: str) -> Session | None:
-        """Sessions are private to the client that opened them."""
+    def count_for(self, owner: str) -> int:
+        with self._lock:
+            return sum(1 for s in self._sessions.values()
+                       if s.owner == owner and not s.closed.is_set())
+
+    def get(self, session_id: str, owner: str) -> Session | None:
+        """Reattach: only the user who opened the session."""
         with self._lock:
             s = self._sessions.get(session_id)
-        if s is None or s.client_id != client_id or s.closed.is_set():
+        if s is None or s.owner != owner or s.closed.is_set():
             return None
         return s
 
-    def get_joinable(self, session_id: str, client_id: str) -> Session | None:
-        """A session another client may attach to: the owner always may
-        (reconnect); everyone else only when the owner has shared it."""
+    def get_joinable(self, session_id: str, user: str) -> Session | None:
+        """A session `user` may attach to: the owner always may (reconnect);
+        anyone else only while the owner shares it."""
         with self._lock:
             s = self._sessions.get(session_id)
         if s is None or s.closed.is_set():
             return None
-        if s.client_id == client_id or s.shared:
+        if s.owner == user or s.shared:
             return s
         return None
 
@@ -346,7 +397,7 @@ class SessionManager:
                         s.close("reconnect grace expired")
                     elif now - s.last_activity > cfg.IDLE_TIMEOUT_SECONDS:
                         s.close("idle timeout")
-                except Exception:  # noqa: BLE001 - one bad session must not
+                except Exception:
                     # stop the reaper from ever running again (it is a
                     # daemon thread with no supervisor).
                     log.exception("session reaper failed on session %s", s.id)

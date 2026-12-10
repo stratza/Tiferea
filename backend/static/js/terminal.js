@@ -2,8 +2,8 @@
 // warnings, broadcast input, ephemeral debug fallback, and collaborative
 // shared sessions (feature 1).
 
-import { $, api, client, el, qsClient, sessionLabel, toast, wsUrl } from './util.js';
-import { off, on } from './state.js';
+import { $, api, el, qsClient, sessionLabel, toast, wsUrl } from './util.js';
+import { isMine, off, on } from './state.js';
 import { addTab, closeTab, focusOrBlink, getActive } from './tabs.js';
 
 let seq = 0;
@@ -188,7 +188,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     if (shared) {
       banner.classList.add('shared');
       banner.replaceChildren(
-        `sharing this session · ${participants} connected · anyone who can reach TifEra can join and type `,
+        `sharing this session · ${participants} connected · any operator can join and type `,
         el('button', { class: 'link-btn', text: 'Stop sharing',
                        onclick: () => { shared = false; sendCtrl({ type: 'share', on: false }); renderBanner(); updateShareBtn(); } }));
       banner.classList.remove('hidden');
@@ -241,7 +241,9 @@ export function openTerminal(namespace, pod, container, opts = {}) {
           shellLabel.textContent = m.shell;
           shared = !!m.shared;
           updateShareBtn();
-          if (reattach) statusLine('reconnected');
+          // The server replays the session's scrollback next; start from a
+          // clean screen instead of appending a duplicate of it.
+          if (reattach) { term.reset(); toast(`reconnected to ${target}`, 'info', 2000); }
           if (joining && !reattach) statusLine(`joined ${m.owner || 'shared'} session`);
           others = (m.others || []);
           knownOthers = new Set(others.map((s) => s.sessionId));
@@ -259,8 +261,10 @@ export function openTerminal(namespace, pod, container, opts = {}) {
         term.write(new Uint8Array(e.data));
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (exited || deliberate) return;
+      if (ev.code === 4401) { markExited('signed out or session revoked - sign in again'); return; }
+      if (ev.code === 4408) reconnectAttempts = 0;   // fell behind on output: reattach
       if (!sessionId || reconnectAttempts >= 5) {
         markExited('connection lost');
         return;
@@ -285,7 +289,7 @@ export function openTerminal(namespace, pod, container, opts = {}) {
     const sessions = m.sessions || [];
     const mine = sessions.find((s) => s.sessionId === sessionId);
     if (mine) participants = mine.participants || 1;
-    others = sessions.filter((s) => s.clientId !== client.id && s.sessionId !== sessionId);
+    others = sessions.filter((s) => !isMine(s) && s.sessionId !== sessionId);
     const ids = new Set(others.map((s) => s.sessionId));
     if (!joining) {
       for (const s of others) {

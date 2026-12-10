@@ -1,0 +1,34 @@
+# Lint config for the backend (CI runs `ruff check backend .github/scripts`).
+target-version = "py312"
+line-length = 110
+extend-exclude = ["backend/static"]
+
+[lint]
+select = [
+    "E", "W", "F",   # pycodestyle, pyflakes
+    "I",             # import order
+    "B",             # bugbear
+    "UP",            # pyupgrade
+    "SIM",           # simplify
+    "C4",            # comprehensions
+    "S",             # bandit (security)
+    "BLE",           # blind except: must be marked deliberate with noqa
+    "PLW",           # pylint warnings
+    "RUF",
+]
+ignore = [
+    "E501",          # line length is a guideline here, not a gate
+    "S104",          # binding 0.0.0.0 is required inside a pod
+    "S603", "S607",  # subprocess with fixed argv (kubeshell)
+    "PLW0603",       # module-level singletons use `global` deliberately
+    "S110", "SIM105",  # best-effort cleanup (close/kill) is pervasive and
+                       # commented; broad catches still need a BLE001 noqa
+]
+
+[lint.per-file-ignores]
+"backend/tests/*" = ["S101", "S105", "S106", "S108", "S311", "S604", "B017"]
+# /tmp is the pod's private emptyDir (HOME under a read-only rootfs).
+"backend/tifera/kubeshell.py" = ["S108"]
+
+[lint.isort]
+known-first-party = ["tifera"]

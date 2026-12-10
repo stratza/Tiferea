@@ -17,6 +17,7 @@ def test_actionlog_roundtrip(tmp_path, monkeypatch):
                    detail=json.dumps({"shell": "bash"}))
         log.record("file_upload", client_id="c2", namespace="ns", pod="p",
                    container="c", detail=json.dumps({"path": "/tmp/x", "bytes": 42}))
+        assert log.flush()   # record() is asynchronous
 
         rows = log.recent()
         assert len(rows) == 2
@@ -36,6 +37,49 @@ def test_actionlog_closed_is_safe():
     log.record("noop")          # before open: silently dropped
     assert log.recent() == []
     assert log.export_jsonl() == ""
+    assert log.flush()
+
+
+def test_actionlog_retention_and_full_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(cfg, "ACTIONLOG_RETENTION_DAYS", 1)
+    log = ActionLog()
+    log.open()
+    try:
+        # Backdate one row past the retention window, then reopen to prune.
+        log.record("old")
+        log.record("new")
+        assert log.flush()
+        with log._lock:
+            log._conn.execute("UPDATE actions SET ts = ts - 3 * 86400 WHERE action = 'old'")
+            log._conn.commit()
+        log._prune()
+        assert [r["action"] for r in log.recent()] == ["new"]
+
+        # Export is not capped and streams every row, oldest first.
+        for i in range(1200):
+            log.record(f"a{i}")
+        assert log.flush()
+        exported = [json.loads(line)["action"] for line in log.iter_jsonl()]
+        assert len(exported) == 1201
+        assert exported[0] == "new" and exported[-1] == "a1199"
+    finally:
+        log.close()
+
+
+def test_actionlog_limit_is_clamped(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "DATA_DIR", str(tmp_path))
+    log = ActionLog()
+    log.open()
+    try:
+        for i in range(3):
+            log.record(f"a{i}")
+        assert log.flush()
+        assert len(log.recent(limit=-1)) == 1      # not "LIMIT -1" = unlimited
+        assert len(log.recent(limit=0)) == 1
+        assert len(log.recent(limit=10**9)) == 3
+    finally:
+        log.close()
 
 
 def test_snippets_crud(tmp_path, monkeypatch):

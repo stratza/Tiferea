@@ -28,7 +28,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r backend/requirements.txt pytest
+      - run: |
+          pip install --require-hashes -r backend/requirements.lock
+          pip install pytest httpx ruff
+      - name: Lint
+        run: ruff check backend .github/scripts
       - name: Unit tests (incl. the outside-cluster refusal test)
         run: pytest backend/tests -q
         env:
@@ -36,7 +40,7 @@ jobs:
       - name: Frontend syntax check
         run: |
           for f in backend/static/js/*.js; do
-            cp "$f" /tmp/check.mjs && node --check /tmp/check.mjs
+            node --input-type=module --check < "$f" || { echo "FAIL $f"; exit 1; }
           done
 
   release:
@@ -68,12 +72,11 @@ jobs:
         with:
           ref: ${{ steps.vars.outputs.ref }}
 
-      - name: Sanity-check chart/appVersion match the tag
-        run: |
-          CHART_APP=$(grep -E '^appVersion:' deploy/helm/tifera/Chart.yaml | awk '{gsub(/"/,"",$2); print $2}')
-          if [ "$CHART_APP" != "${{ steps.vars.outputs.version }}" ]; then
-            echo "::warning::Chart appVersion ($CHART_APP) != tag (${{ steps.vars.outputs.version }})"
-          fi
+      - name: Versions match the tag (fails the release on any mismatch)
+        run: python3 .github/scripts/check_versions.py "${{ steps.vars.outputs.version }}"
+
+      - name: CHANGELOG has a section for this version
+        run: grep -q "^## \[${{ steps.vars.outputs.version }}\] - " CHANGELOG.md
 
       - uses: docker/setup-qemu-action@v3    # arm64 emulation
       - uses: docker/setup-buildx-action@v3

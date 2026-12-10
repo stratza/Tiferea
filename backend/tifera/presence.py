@@ -4,6 +4,10 @@ In-memory registry of active terminal sessions keyed by target container.
 Every open/close broadcasts a presence delta to all consoles; the frontend
 derives badges and mutual same-container warnings from it.
 Nothing here is persisted - a backend restart resets presence.
+
+Entries name the authenticated owner, never the browser's client ID: the
+client ID is chosen by the browser, and broadcasting it once let anyone who
+saw it reattach to the session (see terminal.SessionManager.get).
 """
 
 import threading
@@ -20,13 +24,13 @@ class PresenceRegistry:
         self._lock = threading.Lock()
 
     def add(self, session_id: str, namespace: str, pod: str, container: str,
-            client_id: str, client_name: str) -> None:
+            owner: str) -> None:
         with self._lock:
             self._sessions[session_id] = {
                 "sessionId": session_id,
                 "target": target_key(namespace, pod, container),
-                "clientId": client_id,
-                "clientName": client_name,
+                "owner": owner,
+                "clientName": owner,   # display label (kept for older clients)
                 "startedAt": time.time(),
                 "shared": False,
                 "participants": 1,
@@ -63,10 +67,10 @@ class PresenceRegistry:
                 out.setdefault(e["target"], []).append(dict(e))
             return out
 
-    def others_on(self, target: str, client_id: str) -> list[dict]:
-        """Active sessions on `target` from clients other than `client_id`
-        (same client in two tabs is counted, not warned)."""
-        return [e for e in self.sessions_for(target) if e["clientId"] != client_id]
+    def others_on(self, target: str, owner: str) -> list[dict]:
+        """Active sessions on `target` owned by someone other than `owner`
+        (the same user in two tabs is counted, not warned)."""
+        return [e for e in self.sessions_for(target) if e["owner"] != owner]
 
     def _broadcast(self, target: str) -> None:
         from .broadcast import broadcaster

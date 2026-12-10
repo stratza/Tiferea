@@ -2,7 +2,7 @@
 // status-bar user menu, and (admin) user management. Server enforces roles;
 // this drives the UI and the login flow.
 
-import { $, api, el, toast } from './util.js';
+import { $, api, el, rotateClientId, toast } from './util.js';
 
 let onReady = null;
 
@@ -24,7 +24,8 @@ function field(label, type, ref) {
   return el('label', { class: 'auth-field' }, el('span', { text: label }), input);
 }
 
-function proceed(user) {
+function proceed(user, fresh = false) {
+  if (fresh) rotateClientId();   // new sign-in: new browser identity
   state_set(user);
   gate().classList.add('hidden');
   $('#app').classList.remove('hidden');
@@ -49,7 +50,7 @@ function setupScreen() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: u.el.value.trim(), password: p.el.value }),
       });
-      proceed(r.user);
+      proceed(r.user, true);
     } catch (e) { showErr(err, e.message); }
   }
   shell('Create the admin account',
@@ -63,7 +64,7 @@ function setupScreen() {
   bindEnter([u, p, c], submit);
 }
 
-function loginScreen() {
+function loginScreen(allowViewer) {
   const u = {}; const p = {};
   const err = el('div', { class: 'auth-err hidden' });
   async function login() {
@@ -73,21 +74,26 @@ function loginScreen() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: u.el.value.trim(), password: p.el.value }),
       });
-      proceed(r.user);
-    } catch (e) { showErr(err, e.message); }
+      proceed(r.user, true);
+    } catch (e) { showErr(err, e.message); }   // incl. 429 "try again in Ns"
   }
   async function viewer() {
-    try { const r = await api('/api/auth/viewer', { method: 'POST' }); proceed(r.user); }
+    try { const r = await api('/api/auth/viewer', { method: 'POST' }); proceed(r.user, true); }
     catch (e) { showErr(err, e.message); }
   }
+  // "Continue as Viewer" exists only when the server enables anonymous
+  // viewing (TIFERA_ANONYMOUS_VIEWER); the server refuses it otherwise.
+  const viewerCtrls = allowViewer ? [
+    el('div', { class: 'auth-divider' }, el('span', { text: 'or' })),
+    el('button', { class: 'auth-viewer', onclick: viewer }, 'Continue as Viewer'),
+    el('p', { class: 'auth-note muted', text: 'Viewers get read-only access to non-sensitive data.' }),
+  ] : [];
   shell('Sign in', null,
     field('Username', 'text', u),
     field('Password', 'password', p),
     err,
     el('button', { class: 'auth-primary', onclick: login }, 'Sign in'),
-    el('div', { class: 'auth-divider' }, el('span', { text: 'or' })),
-    el('button', { class: 'auth-viewer', onclick: viewer }, 'Continue as Viewer'),
-    el('p', { class: 'auth-note muted', text: 'Viewers get read-only access to non-sensitive data.' }));
+    ...viewerCtrls);
   u.el.focus();
   bindEnter([u, p], login);
 }
@@ -104,16 +110,35 @@ export async function initAuth(ready) {
   let s;
   try { s = await api('/api/auth/state'); }
   catch (e) {
-    shell('TifEra is unavailable', `auth backend error: ${e.message}`);
+    shell('TifEra is unavailable', `auth backend error: ${e.message} - retrying…`);
+    setTimeout(() => initAuth(ready), 5000);
     return;
   }
+  state.kubectlRole = s.kubectlRole || 'admin';
   if (s.user) { proceed(s.user); return; }
-  if (!s.setup) setupScreen(); else loginScreen();
+  if (s.status === 'unknown') {
+    // The auth Secret could not be read yet (API hiccup, RBAC, malformed
+    // Secret). Never offer first-run setup in this state.
+    shell('Sign-in is temporarily unavailable',
+      'TifEra cannot read its auth Secret yet and is retrying. If this persists, '
+      + 'check the pod logs (kubectl -n tifera logs -l app=tifera).');
+    setTimeout(() => initAuth(ready), 5000);
+    return;
+  }
+  if (s.status === 'absent') setupScreen(); else loginScreen(!!s.anonymousViewer);
 }
 
 export async function logout() {
   try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* */ }
   location.reload();
+}
+
+async function signOutEverywhere() {
+  if (!window.confirm('Sign out of TifEra in every browser where you are signed in?')) return;
+  try {
+    await api('/api/auth/signout-all', { method: 'POST' });
+    location.reload();
+  } catch (e) { toast(`sign out everywhere failed: ${e.message}`, 'error'); }
 }
 
 // -- status-bar user menu ---------------------------------------------------
@@ -124,6 +149,8 @@ export function userMenu(user) {
     el('span', { class: `sb-role role-${user.role}`, text: user.role }),
     el('span', { class: 'sb-username', text: user.username }),
     admin ? el('button', { class: 'sb-userbtn', title: 'Manage users', onclick: openUsers }, 'Users') : null,
+    user.anonymous ? null : el('button', { class: 'sb-userbtn', title: 'Sign out of every browser',
+                                           onclick: signOutEverywhere }, 'Sign out all'),
     el('button', { class: 'sb-userbtn', title: 'Sign out', onclick: logout }, 'Sign out'));
 }
 

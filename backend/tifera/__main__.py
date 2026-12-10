@@ -34,10 +34,12 @@ def main() -> None:
 
     verify_or_die()
 
-    # The trust model, stated in one sentence at startup.
+    # The trust model, stated at startup.
     logging.getLogger("tifera").info(
-        "TifEra has no console authentication by design: anyone who can reach "
-        "the Service holds the full power of this pod's ServiceAccount")
+        "TifEra requires login (Admin/Operator/Viewer, enforced server-side; "
+        "anonymous viewer %s; kubectl console: %s and up). It terminates no "
+        "TLS - keep the Service ClusterIP or front it with a TLS proxy",
+        "enabled" if cfg.ANONYMOUS_VIEWER else "disabled", cfg.KUBECTL_MIN_ROLE)
 
     uvicorn.run("tifera.app:app", host="0.0.0.0", port=cfg.LISTEN_PORT,
                 log_config=None)

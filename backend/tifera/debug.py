@@ -21,6 +21,24 @@ _FATAL_WAITING = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName",
                   "RunContainerError")
 
 
+def _needs_non_root(v1, pod_obj, namespace: str, target_container: str) -> bool:
+    pod_sc = pod_obj.spec.security_context
+    if pod_sc and pod_sc.run_as_non_root:
+        return True
+    for c in pod_obj.spec.containers or []:
+        if c.name == target_container and c.security_context \
+                and c.security_context.run_as_non_root:
+            return True
+    try:
+        ns = v1.read_namespace(namespace)
+        labels = ns.metadata.labels or {}
+        if labels.get("pod-security.kubernetes.io/enforce") == "restricted":
+            return True
+    except client.ApiException:
+        pass
+    return False
+
+
 def create_debug_container(namespace: str, pod: str, target_container: str,
                            image: str | None = None, timeout: float = 30) -> str:
     v1 = client.CoreV1Api()
@@ -37,12 +55,12 @@ def create_debug_container(namespace: str, pod: str, target_container: str,
 
     # Pods that enforce runAsNonRoot reject a root debug container with
     # CreateContainerConfigError (cert-manager, most security-hardened
-    # charts). Match the pod's policy with a restricted-style context; the
-    # shell then runs unprivileged, which beats not running at all.
+    # charts), and Pod Security Admission "restricted" namespaces reject it
+    # at admission. Match with a restricted-style context; the shell then
+    # runs unprivileged, which beats not running at all.
     try:
         pod_obj = v1.read_namespaced_pod(pod, namespace)
-        pod_sc = pod_obj.spec.security_context
-        if pod_sc and pod_sc.run_as_non_root:
+        if _needs_non_root(v1, pod_obj, namespace, target_container):
             spec["securityContext"] = {
                 "runAsNonRoot": True,
                 "runAsUser": 65532,

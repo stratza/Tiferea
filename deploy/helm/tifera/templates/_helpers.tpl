@@ -23,6 +23,10 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 app: {{ include "tifera.fullname" . }}
 {{- end -}}
 
+{{- define "tifera.authSecret" -}}
+{{- .Values.config.authSecretName | default "tifera-auth" -}}
+{{- end -}}
+
 {{- define "tifera.image" -}}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
