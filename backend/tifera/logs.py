@@ -6,7 +6,9 @@ WebSocket chunk by chunk. close() closes the response, which unblocks the
 thread and ends the stream.
 """
 
+import json
 import logging
+import re
 import socket
 import threading
 from collections.abc import Callable
@@ -14,6 +16,64 @@ from collections.abc import Callable
 from kubernetes import client
 
 log = logging.getLogger("tifera.logs")
+
+_WAITING = re.compile(r"is waiting to start: (.+)$")
+
+
+def _api_message(exc: BaseException) -> str:
+    """The API server's own message from the JSON body; str(ApiException)
+    is a multi-line dump with every response header."""
+    try:
+        message = json.loads(getattr(exc, "body", None) or "{}").get("message") or ""
+    except (TypeError, ValueError, AttributeError):
+        message = ""
+    if message:
+        return message
+    text = str(getattr(exc, "reason", None) or exc).strip()
+    return text.splitlines()[0] if text else type(exc).__name__
+
+
+def describe_log_error(exc: BaseException) -> str:
+    """A sentence for the user from a failed log read. The kubelet answers
+    400 for a container that has no log yet, so the message decides."""
+    status = getattr(exc, "status", 0) or 0
+    message = _api_message(exc)
+    low = message.lower()
+    if "previous terminated container" in low:
+        return ("this container has not restarted, so there is no previous run to show; "
+                "clear \"Previous\" to see the current log")
+    if waiting := _WAITING.search(message):
+        reason = waiting.group(1).strip()
+        rlow = reason.lower()
+        if "pull" in rlow or "image" in rlow:
+            why = "its image cannot be pulled"
+        elif "createcontainerconfigerror" in rlow:
+            why = "a ConfigMap or Secret it needs is missing"
+        elif "containercreating" in rlow or "podinitializing" in rlow:
+            why = "it is still being created (often waiting for a volume or an init container)"
+        else:
+            why = f"it is waiting ({reason})"
+        return (f"the container has not started yet: {why}. There is no log until it runs; "
+                "its status and events say why")
+    if "not valid for pod" in low:
+        return f"that container does not exist in this pod ({message})"
+    if "does not have a host assigned" in low:
+        return ("the pod is still waiting for a node (Pending), so nothing has run yet; "
+                "its events say why it cannot be scheduled")
+    if status == 404 or ("not found" in low and "container" not in low):
+        return ("the pod no longer exists - it may have been deleted or replaced by a new "
+                "one; pick it again in the inventory")
+    if status == 403:
+        return "Kubernetes refused to show the log (TifEra's ServiceAccount needs pods/log here)"
+    if "unable to retrieve container logs" in low or "failed to try resolving symlinks" in low:
+        return ("the node no longer has this log: the container it belonged to was removed, "
+                "and only recent runs are kept")
+    if not isinstance(exc, client.ApiException):
+        return f"cannot read the log: {message}"
+    if status >= 500:
+        return f"the node could not return the log ({message})"
+    return f"Kubernetes: {message}"
+
 
 # sink(chunk) per log chunk; sink(None) at end of stream.
 Sink = Callable[[bytes | None], None]

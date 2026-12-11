@@ -112,7 +112,7 @@ On first visit you create the admin account (do it right away - until then, whoe
 | Var | Default | Purpose |
 |:---|:---|:---|
 | `TIFERA_LISTEN_PORT` | `8080` | listen port |
-| `TIFERA_TRUSTED_PROXIES` | - | behind an Ingress: the ingress controller's pod IPs or CIDR (comma-separated) whose `X-Forwarded-For` is trusted. Without it the action log and the per-IP sign-in limit see the ingress pod, so one client's failed sign-ins can lock everyone out. The load balancer must keep the client IP too (e.g. `externalTrafficPolicy: Local` on the ingress Service) |
+| `TIFERA_TRUSTED_PROXIES` | - | behind an Ingress: the ingress controller's pod IPs or CIDR (comma-separated) whose `X-Forwarded-For` is trusted. Without it the action log and the per-IP sign-in limit see the ingress pod, so one client's failed sign-ins can lock everyone out. It also lets TifEra trust the proxy's `X-Forwarded-Proto`, so behind a TLS-terminating proxy the session cookie is marked `Secure`. The load balancer must keep the client IP too (e.g. `externalTrafficPolicy: Local` on the ingress Service) |
 | `TIFERA_DATA_DIR` | `/data` | PVC mount for SQLite + recordings |
 | `TIFERA_IDLE_TIMEOUT` | `1800` | terminal idle timeout, seconds |
 | `TIFERA_RECONNECT_GRACE` | `10` | seconds a dropped session waits for reattach |

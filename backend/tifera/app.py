@@ -56,7 +56,7 @@ from .auth import ROLE_LEVEL
 from .broadcast import RESYNC, broadcaster
 from .incluster import rbac_self_check
 from .inventory import inventory
-from .logs import LogStream
+from .logs import LogStream, describe_log_error
 from .metrics import metrics_poller
 from .presence import editors, presence, target_key
 from .resources import resource_index
@@ -234,14 +234,22 @@ async def auth_gate(request: Request, call_next):
     return await call_next(request)
 
 
-def _set_session(resp: JSONResponse | RedirectResponse, username: str, role: str) -> None:
+def _https(request: Request) -> bool:
+    """Served over HTTPS, directly or (with TIFERA_TRUSTED_PROXIES) behind a
+    TLS-terminating proxy. Cookies then get Secure, so a later plain-HTTP
+    request (e.g. one a proxy only redirects) never carries the session."""
+    return request.url.scheme == "https"
+
+
+def _set_session(resp: JSONResponse | RedirectResponse, request: Request,
+                 username: str, role: str) -> None:
     try:
         token = auth.store.make_token(username, role)
     except auth.AuthUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     resp.set_cookie(cfg.SESSION_COOKIE, token,
                     max_age=cfg.SESSION_TTL_SECONDS, httponly=True,
-                    samesite="strict", path="/")
+                    samesite="strict", path="/", secure=_https(request))
 
 
 def _allowed(user: dict | None, min_role: str, namespace: str | None = None,
@@ -413,7 +421,7 @@ async def oidc_login(request: Request):
         return _sso_fail(str(exc))
     resp = RedirectResponse(url, status_code=302)
     resp.set_cookie(_OIDC_COOKIE, sealed, max_age=oidc.FLOW_TTL_SECONDS, httponly=True,
-                    samesite="lax", path=_OIDC_COOKIE_PATH)
+                    samesite="lax", path=_OIDC_COOKIE_PATH, secure=_https(request))
     return resp
 
 
@@ -450,7 +458,7 @@ async def oidc_callback(request: Request, code: str = "", state: str = "",
                      detail=json.dumps({"via": "oidc", "groups": groups[:20]}))
     resp = RedirectResponse("/", status_code=303)
     resp.delete_cookie(_OIDC_COOKIE, path=_OIDC_COOKIE_PATH)
-    _set_session(resp, username, account["role"])
+    _set_session(resp, request, username, account["role"])
     return resp
 
 
@@ -472,7 +480,7 @@ async def auth_setup(request: Request):
                             detail=f"cannot write auth Secret: {exc.reason}") from None
     actionlog.record("auth_setup", client_name=username, client_ip=_client_ip(request))
     resp = JSONResponse({"user": {"username": username, "role": "admin"}})
-    _set_session(resp, username, "admin")
+    _set_session(resp, request, username, "admin")
     return resp
 
 
@@ -501,12 +509,12 @@ async def auth_login(request: Request):
     auth.throttle.success(ip, username)
     actionlog.record("login", client_name=user["username"], client_ip=ip)
     resp = JSONResponse({"user": user})
-    _set_session(resp, user["username"], user["role"])
+    _set_session(resp, request, user["username"], user["role"])
     return resp
 
 
 @app.post("/api/auth/viewer")
-async def auth_viewer():
+async def auth_viewer(request: Request):
     """Anonymous "continue as viewer" - only when TIFERA_ANONYMOUS_VIEWER is
     on. The token carries no username so it can never collide with (or hide
     the removal of) a real named account that has the viewer role."""
@@ -515,7 +523,7 @@ async def auth_viewer():
                             detail="anonymous viewer access is disabled - sign in")
     resp = JSONResponse({"user": {"username": "viewer", "role": "viewer",
                                   "anonymous": True}})
-    _set_session(resp, "", "viewer")
+    _set_session(resp, request, "", "viewer")
     return resp
 
 
@@ -597,7 +605,7 @@ async def users_update(username: str, request: Request):
         # Changing your own password/role revoked your current token.
         rec = next((u for u in auth.store.list_users() if u["username"] == username), None)
         if rec:
-            _set_session(resp, username, rec["role"])
+            _set_session(resp, request, username, rec["role"])
     return resp
 
 
@@ -1481,7 +1489,7 @@ def api_logs(namespace: str, pod: str, container: str, request: Request,
         resp = v1.read_namespaced_pod_log(pod, namespace, **kwargs)
     except k8s.ApiException as exc:
         raise HTTPException(status_code=404 if exc.status in (400, 404) else 502,
-                            detail=exc.reason) from None
+                            detail=describe_log_error(exc)) from None
 
     def stream():
         try:
@@ -1941,7 +1949,7 @@ async def ws_logs(ws: WebSocket, namespace: str, pod: str, container: str):
             previous=p.get("previous") in ("1", "true"),
             timestamps=p.get("timestamps") in ("1", "true"))
     except Exception as exc:  # noqa: BLE001
-        await ws.send_json({"type": "error", "error": f"cannot read logs: {exc}"})
+        await ws.send_json({"type": "error", "error": describe_log_error(exc)})
         await ws.close()
         return
 

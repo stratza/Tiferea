@@ -96,3 +96,35 @@ def test_exec_errors_read_as_sentences():
     assert "waiting for a node" in handshake(400, "pod unschedulable does not have a host assigned")
     assert "pods/exec" in describe_exec_error(ApiException(status=403, reason="Forbidden"))
     assert describe_exec_error(RuntimeError("boom\nmore")) == "boom"
+
+
+def test_log_errors_read_as_sentences():
+    import json
+
+    from kubernetes.client import ApiException
+
+    from tifera.logs import describe_log_error
+
+    def api(status, message):
+        exc = ApiException(status=status, reason="Bad Request")
+        exc.body = json.dumps({"kind": "Status", "status": "Failure", "message": message,
+                               "code": status})
+        return describe_log_error(exc)
+
+    # Messages as k3s 1.37 returns them for the demo fixtures.
+    prev = api(400, 'previous terminated container "nginx" in pod "web-1" not found')
+    assert prev.startswith("this container has not restarted") and "Previous" in prev
+    pull = api(400, 'container "main" in pod "badimage" is waiting to start: trying and failing to pull image')
+    assert "has not started yet" in pull and "image cannot be pulled" in pull
+    assert "ConfigMap or Secret" in api(
+        400, 'container "main" in pod "missing-config" is waiting to start: CreateContainerConfigError')
+    assert "still being created" in api(
+        400, 'container "main" in pod "missing-volume" is waiting to start: ContainerCreating')
+    assert "container does not exist" in api(400, "container nope is not valid for pod badimage")
+    assert api(404, 'pods "nosuchpod" not found').startswith("the pod no longer exists")
+    assert "pods/log" in api(403, "pods is forbidden")
+    assert api(400, "something new").startswith("Kubernetes: something new")
+    # Never the multi-line dump with response headers.
+    raw = ApiException(status=500, reason="Internal Server Error")
+    assert "HTTP response headers" not in describe_log_error(raw)
+    assert describe_log_error(RuntimeError("boom\nmore")) == "cannot read the log: boom"

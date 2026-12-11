@@ -2,7 +2,7 @@
 // previous-instance logs, download, and a merged view across containers or
 // across the pods of a workload (one stream per source, merged here).
 
-import { el, qsClient, toast, wsUrl } from './util.js';
+import { el, friendlyError, qsClient, toast, wsUrl } from './util.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { icon } from './icons.js';
 
@@ -92,9 +92,34 @@ function openLogView({ tabId, namespace, sources, title, target, restore, downlo
       render(true);
     } });
 
+  // A failed download would otherwise save the error as the log file:
+  // ask for one line first and explain a refusal instead.
+  async function download(e, s) {
+    e.preventDefault();
+    const base = `/api/logs/${namespace}/${s.pod}/${s.container}`;
+    try {
+      const probe = await fetch(`${base}?tailLines=1&previous=0`);
+      if (!probe.ok) {
+        let detail = '';
+        try { detail = (await probe.json()).detail || ''; } catch { /* not json */ }
+        toast(`${s.label}: ${friendlyError(probe.status, typeof detail === 'string' ? detail : '')}`, 'error');
+        return;
+      }
+      probe.body?.cancel();
+    } catch {
+      toast('TifEra cannot be reached. Check your network.', 'error');
+      return;
+    }
+    const a = el('a', { href: `${base}?tailLines=0&previous=0`, download: '' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
   const links = downloads ? sources.map((s) =>
     el('a', { class: 'button', title: `Download the full log of ${s.container}`,
-              href: `/api/logs/${namespace}/${s.pod}/${s.container}?tailLines=0&previous=0` },
+              href: `/api/logs/${namespace}/${s.pod}/${s.container}?tailLines=0&previous=0`,
+              onclick: (e) => download(e, s) },
       icon('download', 14), merged ? s.label : 'Download')) : [];
 
   const toolbar = el('div', { class: 'term-toolbar' },
@@ -130,9 +155,9 @@ function openLogView({ tabId, namespace, sources, title, target, restore, downlo
     if (follow) output.scrollTop = output.scrollHeight;
   }
 
-  function push(source, srcIdx, text) {
+  function push(source, srcIdx, text, cls) {
     text = text.replace(ANSI_RE, '');   // raw ANSI codes garble the view
-    const l = { text, source, srcIdx, cls: levelClass(text) };
+    const l = { text, source, srcIdx, cls: cls || levelClass(text) };
     lines.push(l);
     if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
     if (paused || !passes(l)) return;
@@ -153,15 +178,19 @@ function openLogView({ tabId, namespace, sources, title, target, restore, downlo
       `&timestamps=${tsBox.checked ? 1 : 0}&${qsClient()}`;
     const ws = new WebSocket(wsUrl(url));
     ws.binaryType = 'arraybuffer';
-    const entry = { ws, deliberate: false };
+    const entry = { ws, deliberate: false, failed: false };
     sockets.push(entry);
     const decoder = new TextDecoder();
     let rest = '';
     ws.onmessage = (e) => {
       if (typeof e.data === 'string') {
         const m = JSON.parse(e.data);
-        if (m.type === 'error') toast(`${label}: ${m.error}`, 'error');
-        else if (m.type === 'eof') push(label, srcIdx, '── end of log stream ──');
+        // In the pane, where the log would be: a merged view can have
+        // several sources failing at once, too many for toasts.
+        if (m.type === 'error') {
+          entry.failed = true;
+          push(label, srcIdx, `── no log: ${m.error} ──`, 'lvl-error');
+        } else if (m.type === 'eof') push(label, srcIdx, '── end of log stream ──');
         return;
       }
       rest += decoder.decode(e.data, { stream: true });
@@ -170,7 +199,7 @@ function openLogView({ tabId, namespace, sources, title, target, restore, downlo
       for (const p of parts) push(label, srcIdx, p);
     };
     ws.onclose = () => {
-      if (!entry.deliberate) push(label, srcIdx, '── stream closed ──');
+      if (!entry.deliberate && !entry.failed) push(label, srcIdx, '── stream closed ──');
     };
   }
 

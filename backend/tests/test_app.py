@@ -219,6 +219,15 @@ def test_login_logout_revokes_cookie(store):
     assert replay.get("/api/pods").status_code == 401
 
 
+def test_session_cookie_is_secure_only_over_https(store):
+    login = {"username": "olu", "password": "oper-pass-1"}
+    plain = _client(store).post("/api/auth/login", json=login)
+    assert plain.status_code == 200 and "secure" not in plain.headers["set-cookie"].lower()
+    tls = TestClient(app, base_url="https://testserver").post("/api/auth/login", json=login)
+    cookie = tls.headers["set-cookie"].lower()
+    assert tls.status_code == 200 and "; secure" in cookie and "httponly" in cookie
+
+
 def test_invalid_json_is_400_not_500(store):
     r = _client(store).post("/api/auth/login", content=b"{nope",
                             headers={"content-type": "application/json"})

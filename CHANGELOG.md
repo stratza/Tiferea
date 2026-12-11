@@ -4,6 +4,33 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Log errors were shown as raw API dumps.** Opening the logs of a
+  container that has none yet (image pull failing, missing ConfigMap,
+  volume not mounted), asking for the previous run of a container that never
+  restarted, or naming a container that does not exist made the log
+  WebSocket send `str(ApiException)`: the status, every response header and
+  the JSON body. The download button saved `{"detail": "Bad Request"}` as
+  the log file. Both now say what happened in a sentence, from the API
+  server's message: "this container has not restarted, so there is no
+  previous run to show; clear "Previous" to see the current log", "the
+  container has not started yet: its image cannot be pulled", "the pod no
+  longer exists", "needs pods/log". The log view writes it into the pane
+  instead of a toast (a merged workload view can have several sources
+  failing at once), and the download button checks first and explains a
+  refusal instead of saving it.
+
+### Security
+- **The session cookie is marked `Secure` over HTTPS.** It was set without
+  the flag, so behind a TLS-terminating proxy that redirects plain HTTP, the
+  browser still sent the session in clear text on the first `http://`
+  request. TifEra now sets `Secure` (on the OIDC flow cookie too) whenever
+  the request arrived over HTTPS. Behind a proxy that needs
+  `TIFERA_TRUSTED_PROXIES`, which is what lets TifEra trust the proxy's
+  `X-Forwarded-Proto`.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
