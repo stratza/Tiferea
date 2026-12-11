@@ -215,7 +215,7 @@ spec:
         - name: tifera
           # Local/source build. For a published release use the pinned
           # manifest from GitHub Releases (image ghcr.io/<owner>/tifera:<ver>).
-          image: tifera:0.4.0
+          image: tifera:0.4.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

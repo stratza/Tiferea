@@ -4,7 +4,11 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-11
+
+A fix release from the first run on a live cluster (k3s 1.37, containerd 2.3).
+**Upgrade if you use file uploads or the editor:** on containerd 2.x, 0.1.0
+through 0.4.0 can save files truncated while reporting success.
 
 ### Fixed
 - **Uploads and editor saves could be silently truncated.** A file write ran
@@ -742,7 +746,8 @@ k3s cluster (v1.36).
   visible banner when the console loses its backend connection, probe
   timeouts hardened in the manifest.
 
-[Unreleased]: https://github.com/stratza/tiferea/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/stratza/tiferea/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/stratza/tiferea/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/stratza/tiferea/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/stratza/tiferea/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/stratza/tiferea/compare/v0.3.3...v0.3.4
