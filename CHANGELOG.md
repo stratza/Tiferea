@@ -21,6 +21,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   comparison. A cut exec stream is now a 400 "exec stream lost" instead of
   an unhandled 500. Uploads of 1 KB to 16 MiB, 3-chunk uploads and 900 KB
   editor saves were checksummed intact on the same cluster.
+- **Scoped users saw an empty or short action log.** `/api/actions` took the
+  newest *N* entries cluster-wide and only then dropped those outside the
+  user's namespaces. A user with an operator grant on one namespace often
+  got nothing: the Home page's *Recent activity* read "No actions recorded
+  yet" while that namespace had entries. The namespace filter now runs
+  inside the newest-first scan, before the limit, so scoped users get their
+  newest *N*. Cluster-wide operators and admins see no change.
 
 ## [0.4.0] - 2026-12-11
 

@@ -98,3 +98,25 @@ def test_snippets_crud(tmp_path, monkeypatch):
         assert [s["name"] for s in store.list()] == ["listeners"]
     finally:
         store.close()
+
+
+def test_actionlog_filter_runs_before_the_limit(tmp_path, monkeypatch):
+    # A namespace-scoped reader asking for the newest N must get its newest N,
+    # not its share of the cluster-wide newest N (which is often empty).
+    monkeypatch.setattr(cfg, "DATA_DIR", str(tmp_path))
+    log = ActionLog()
+    log.open()
+    try:
+        for i in range(3):
+            log.record("mine", namespace="team-a", detail=str(i))
+        for _ in range(1200):           # several read batches of other namespaces
+            log.record("other", namespace="team-b")
+        assert log.flush()
+        keep = lambda e: e["namespace"] == "team-a"   # noqa: E731
+        rows = log.recent(limit=6, keep=keep)
+        assert [r["detail"] for r in rows] == ["2", "1", "0"]
+        assert [r["detail"] for r in log.recent(limit=2, keep=keep)] == ["2", "1"]
+        assert len(log.recent(limit=6)) == 6
+        assert log.recent(limit=5, keep=lambda e: False) == []
+    finally:
+        log.close()

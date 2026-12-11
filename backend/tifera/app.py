@@ -1502,10 +1502,10 @@ def _action_visible(user: dict, entry: dict) -> bool:
 @app.get("/api/actions")
 def api_actions(request: Request, limit: int = 200):
     user = _user(request)
-    entries = actionlog.recent(limit=clamp_limit(limit))
-    if not auth.cluster_wide(user, "operator"):
-        entries = [e for e in entries if _action_visible(user, e)]
-    return {"actions": entries}
+    if auth.cluster_wide(user, "operator"):
+        return {"actions": actionlog.recent(limit=clamp_limit(limit))}
+    return {"actions": actionlog.recent(limit=clamp_limit(limit),
+                                        keep=lambda e: _action_visible(user, e))}
 
 
 @app.get("/api/actions/export")

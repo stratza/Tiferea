@@ -19,7 +19,7 @@ import queue
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from . import config as cfg
 from .audit import forwarder
@@ -166,16 +166,30 @@ class ActionLog:
 
     # -- readers -----------------------------------------------------------
 
-    def recent(self, limit: int = 200) -> list[dict]:
-        if self._conn is None:
-            return []
-        with self._lock:
-            if self._conn is None:
-                return []
-            rows = self._conn.execute(
-                f"SELECT {_COLUMNS} FROM actions ORDER BY id DESC LIMIT ?",  # noqa: S608 - constant columns
-                (clamp_limit(limit),)).fetchall()
-        return [dict(zip(_KEYS, row, strict=True)) for row in rows]
+    def recent(self, limit: int = 200,
+               keep: Callable[[dict], bool] | None = None) -> list[dict]:
+        """The newest `limit` rows, newest first. With `keep`, the newest
+        `limit` rows it accepts: the filter must run before the limit, or a
+        namespace-scoped reader gets whatever of the cluster-wide newest
+        page is theirs - often nothing."""
+        limit = clamp_limit(limit)
+        out: list[dict] = []
+        before = (1 << 63) - 1      # SQLite's largest rowid
+        while len(out) < limit:
+            with self._lock:
+                if self._conn is None:
+                    break
+                rows = self._conn.execute(
+                    f"SELECT id, {_COLUMNS} FROM actions WHERE id < ? ORDER BY id DESC LIMIT ?",  # noqa: S608
+                    (before, limit if keep is None else _BATCH)).fetchall()
+            for row in rows:
+                entry = dict(zip(_KEYS, row[1:], strict=True))
+                if keep is None or keep(entry):
+                    out.append(entry)
+            if keep is None or len(rows) < _BATCH:
+                break
+            before = rows[-1][0]
+        return out[:limit]
 
     def iter_jsonl(self) -> Iterator[str]:
         """Every row, oldest first, one JSON document per item. Reads in
