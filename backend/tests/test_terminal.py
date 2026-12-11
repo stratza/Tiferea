@@ -73,3 +73,26 @@ def test_stdin_and_resize_are_binary():
     assert channel == terminal.RESIZE_CHANNEL
     assert isinstance(payload, bytes)
     assert b'"Width": 1000' in payload and b'"Height": 1' in payload   # clamped
+
+
+def test_exec_errors_read_as_sentences():
+    from kubernetes.client import ApiException
+
+    from tifera.terminal import describe_exec_error
+
+    def handshake(status, message):
+        exc = ApiException(status=0, reason=(
+            f"Handshake status {status} Not Found -+-+- {{'audit-id': 'f1c2', 'content-type': "
+            f"'application/json'}} -+-+- b'{{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":"
+            f"\"Failure\",\"message\":\"{message}\",\"code\":{status}}}'"))
+        return describe_exec_error(exc)
+
+    gone = handshake(404, 'pods \\"web-1\\" not found')
+    assert gone.startswith("the pod no longer exists") and "audit-id" not in gone
+    assert "container does not exist" in handshake(400, "container nope is not valid for pod web-1")
+    assert "not running" in handshake(400, "container main is not running")
+    # Defined but not started (ImagePullBackOff): not "does not exist".
+    assert "not running" in describe_exec_error(ApiException(status=500, reason='container not found ("main")'))
+    assert "waiting for a node" in handshake(400, "pod unschedulable does not have a host assigned")
+    assert "pods/exec" in describe_exec_error(ApiException(status=403, reason="Forbidden"))
+    assert describe_exec_error(RuntimeError("boom\nmore")) == "boom"

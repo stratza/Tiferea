@@ -62,7 +62,7 @@ from .presence import editors, presence, target_key
 from .resources import resource_index
 from .runbooks import runbook_store
 from .snippets import snippet_store
-from .terminal import SessionLimit, ShellNotFound, sessions
+from .terminal import SessionLimit, ShellNotFound, describe_exec_error, sessions
 from .uploads import UploadTooLarge, uploads
 from .wsbridge import OVERFLOW, Outbox
 
@@ -1117,9 +1117,13 @@ def api_node_action(name: str, action: str, request: Request):
                 raise HTTPException(status_code=400, detail=str(exc)) from None
             detail = {"pod": result["pod"]}
         elif action == "drain":
-            result = nodes.drain(name)
+            q = request.query_params
+            force = q.get("force") in ("1", "true")
+            if q.get("dryRun") in ("1", "true"):    # preview: nothing changes, nothing logged
+                return {"status": "ok", **nodes.drain(name, force=force, dry_run=True)}
+            result = nodes.drain(name, force=force)
             detail = {"evicted": len(result["evicted"]), "failed": len(result["failed"]),
-                      "skipped": len(result["skipped"])}
+                      "skipped": len(result["skipped"]), "force": force}
         else:
             nodes.cordon(name, action == "cordon")
             result, detail = {"node": name}, {}
@@ -1251,6 +1255,7 @@ def api_pod_delete(namespace: str, pod: str, request: Request):
     """Restart = delete and let the controller reschedule. The frontend adds
     the extra self-termination confirmation for TifEra's own pod."""
     _need(request, namespace)
+    _check_pod_access(_user(request), namespace, pod)
     v1 = k8s.CoreV1Api()
     try:
         v1.delete_namespaced_pod(pod, namespace)
@@ -1464,6 +1469,7 @@ def api_logs(namespace: str, pod: str, container: str, request: Request,
     """Download logs with tail/time-range selection. Streamed: a full log
     can be gigabytes, far beyond the pod's memory limit."""
     _need(request, namespace)
+    _check_pod_access(_user(request), namespace, pod)   # its log names failed sign-ins
     v1 = k8s.CoreV1Api()
     kwargs: dict = {"container": container, "previous": bool(previous),
                     "timestamps": bool(timestamps), "_preload_content": False}
@@ -1771,7 +1777,8 @@ async def ws_terminal(ws: WebSocket, namespace: str, pod: str, container: str):
             await fail(str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - pod gone, RBAC, ...
-            await fail(f"exec failed: {exc}")
+            log.info("terminal exec into %s/%s/%s failed: %s", namespace, pod, container, exc)
+            await fail(f"could not open a shell: {describe_exec_error(exc)}")
             return
     elif joined:
         actionlog.record(
@@ -1913,10 +1920,15 @@ async def ws_logs(ws: WebSocket, namespace: str, pod: str, container: str):
     if not _origin_ok(ws):
         await ws.close(code=4403)
         return
-    if _ws_user(ws, "operator", namespace) is None:
+    user = _ws_user(ws, "operator", namespace)
+    if user is None:
         await ws.close(code=4401)
         return
     await ws.accept()
+    if not _is_admin(user) and await asyncio.to_thread(_protected_pod, namespace, pod):
+        await ws.send_json({"type": "error", "error": _PROTECTED_DETAIL})
+        await ws.close()
+        return
     p = ws.query_params
     # Block mode: backpressure on the log stream instead of buffering it.
     outbox = Outbox(asyncio.get_running_loop(), max_bytes=cfg.WS_BACKLOG_BYTES, block=True)

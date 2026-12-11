@@ -4,6 +4,58 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Drain shows what it will do before doing it.** `POST
+  /api/nodes/{name}/drain?dryRun=1` returns the plan (pods to evict, pods
+  left in place and why) without cordoning or logging anything. The console
+  shows it in the drain dialog, which needs the node name typed. Pods
+  without a controller are listed apart with an "Also delete these pods"
+  box, which sends `force=1`.
+- **The inventory names each pod's controller** (`controller`:
+  `"ReplicaSet/web-5bbd"`, or `""` for a bare pod), so the console can say
+  what a restart leads to.
+- **`TIFERA_TRUSTED_PROXIES`** (Helm `config.trustedProxies`): the ingress
+  controller's pod IPs or CIDR whose `X-Forwarded-For` is trusted. See Fixed.
+
+### Fixed
+- **Draining a node deleted pods for good.** Drain evicted every pod that
+  wasn't a DaemonSet, static or finished pod, including pods no controller
+  manages. Nothing recreates those, so they were gone; on the test cluster
+  6 of 7 such pods were lost. `kubectl drain` refuses this without
+  `--force`, and TifEra's dialog did not mention it. Such pods are now
+  skipped with the reason "not managed by a controller: evicting it deletes
+  it for good". The drain dialog lists them and deletes them only when asked
+  (`force=1`).
+- **Operators could read TifEra's own logs and delete its pod.** TifEra's
+  pods are admin-only by default because they hold its ServiceAccount
+  token. Shells and files enforced that, but the log download, the live log
+  WebSocket and pod deletion did not. Those logs include the usernames of
+  failed sign-ins. All three now apply the same check: 403, and an error
+  frame on the WebSocket.
+- **Behind an ingress, every client had the ingress's IP.** Uvicorn only
+  trusted `X-Forwarded-For` from 127.0.0.1, so the action log recorded the
+  ingress pod for everyone. The per-IP sign-in limit (30 failures in 5
+  minutes) then locked everyone out at once. Set `TIFERA_TRUSTED_PROXIES`
+  to the ingress pods' CIDR to use the forwarded address. The load balancer
+  must also keep the client IP, for example `externalTrafficPolicy: Local`
+  on the ingress Service; with k3s's ServiceLB and the default policy every
+  client is the ServiceLB address. A client-sent `X-Forwarded-For` is still
+  overwritten by Traefik, as tested.
+- **Turning node shell off left node-shell pods running.** The reaper only
+  ran while the feature was on, so a privileged node-shell pod from before
+  the switch could stay for up to 4 hours. It now always runs, and with the
+  feature off it removes every node-shell pod at the next sweep. If it
+  cannot delete one, it logs the `kubectl delete` command, once.
+- **Opening a shell that fails showed a raw API dump.** A shell on a
+  deleted pod printed the WebSocket handshake with every response header.
+  The message is now a sentence. "The pod no longer exists" for a deleted
+  pod. "That container does not exist" for a wrong container name. "The
+  container is not running (still starting, or failing to start)" while an
+  image pull fails. "The pod is still waiting for a node" for a Pending
+  pod. "Needs pods/exec" when TifEra's ServiceAccount lacks it.
+
 ## [0.4.1] - 2026-12-11
 
 A fix release from the first run on a live cluster (k3s 1.37, containerd 2.3).

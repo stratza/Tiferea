@@ -105,6 +105,10 @@ spec:
             - name: TIFERA_AUDIT_WEBHOOK_ACTIONS
               value: {{ .Values.audit.webhookActions | quote }}
             {{- end }}
+            {{- with .Values.config.trustedProxies }}
+            - name: TIFERA_TRUSTED_PROXIES
+              value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.clusterName }}
             - name: TIFERA_CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}

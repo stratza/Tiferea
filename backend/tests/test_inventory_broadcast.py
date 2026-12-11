@@ -83,3 +83,23 @@ def test_slow_subscriber_gets_resync_instead_of_silent_gaps():
     # the backlog (and the message that overflowed) is superseded by the
     # snapshot the marker triggers; later deltas follow it in order
     assert [m["n"] for m in items[1:]] == list(range(1001, 1005))
+
+
+def test_pod_summary_names_its_controller():
+    from datetime import UTC, datetime
+
+    from tifera.inventory import pod_summary
+
+    def pod(owners):
+        return SimpleNamespace(
+            metadata=SimpleNamespace(uid="u", namespace="ns", name="p", labels={},
+                                     deletion_timestamp=None, owner_references=owners,
+                                     creation_timestamp=datetime.now(UTC)),
+            spec=SimpleNamespace(containers=[], node_name="n1"),
+            status=SimpleNamespace(phase="Running", reason=None, container_statuses=[]))
+
+    rs = SimpleNamespace(kind="ReplicaSet", name="web-5d", controller=True)
+    assert pod_summary(pod([rs]))["controller"] == "ReplicaSet/web-5d"
+    other = SimpleNamespace(kind="ConfigMap", name="x", controller=None)
+    assert pod_summary(pod([other]))["controller"] == ""
+    assert pod_summary(pod(None))["controller"] == ""

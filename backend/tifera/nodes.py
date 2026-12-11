@@ -71,14 +71,22 @@ def summarize(d: dict) -> dict:
     }
 
 
-def drain_plan(pods: list[dict], self_ns: str = "", self_pod: str = "") -> tuple[list, list]:
+UNMANAGED = ("not managed by a controller: evicting it deletes it for good "
+             "(nothing recreates it); move it yourself or drain with force")
+
+
+def drain_plan(pods: list[dict], self_ns: str = "", self_pod: str = "", *,
+               force: bool = False) -> tuple[list, list]:
     """(to evict, skipped) from the node's pods (Kubernetes JSON).
-    Each item is {namespace, name[, reason]}."""
+    Each item is {namespace, name[, reason][, unmanaged]}. Like `kubectl
+    drain`, a pod without a controller is only evicted with `force`: nothing
+    would recreate it elsewhere."""
     evict, skipped = [], []
     for p in pods:
         meta = p.get("metadata") or {}
         ref = {"namespace": meta.get("namespace", ""), "name": meta.get("name", "")}
         owners = meta.get("ownerReferences") or ()
+        managed = any(o.get("controller") for o in owners)
         phase = (p.get("status") or {}).get("phase")
         if MIRROR in (meta.get("annotations") or {}):
             skipped.append({**ref, "reason": "static pod (managed by the kubelet)"})
@@ -91,8 +99,10 @@ def drain_plan(pods: list[dict], self_ns: str = "", self_pod: str = "") -> tuple
         elif self_pod and ref == {"namespace": self_ns, "name": self_pod}:
             skipped.append({**ref, "reason": "this TifEra console - evict it last, "
                                              "from kubectl or another console"})
+        elif not managed and not force:
+            skipped.append({**ref, "reason": UNMANAGED, "unmanaged": True})
         else:
-            evict.append(ref)
+            evict.append(ref if managed else {**ref, "unmanaged": True})
     return evict, skipped
 
 
@@ -122,12 +132,15 @@ def cordon(name: str, on: bool = True) -> None:
     client.CoreV1Api().patch_node(name, {"spec": {"unschedulable": on or None}})
 
 
-def drain(name: str) -> dict:
+def drain(name: str, *, force: bool = False, dry_run: bool = False) -> dict:
+    """Cordon, then evict. dry_run returns the plan and changes nothing."""
     v1 = client.CoreV1Api()
-    cordon(name, True)
     pods = [_json(p) for p in v1.list_pod_for_all_namespaces(
         field_selector=f"spec.nodeName={name}", limit=5000).items]
-    evict, skipped = drain_plan(pods, cfg.NAMESPACE, cfg.POD_NAME)
+    evict, skipped = drain_plan(pods, cfg.NAMESPACE, cfg.POD_NAME, force=force)
+    if dry_run:
+        return {"node": name, "dryRun": True, "evict": evict, "skipped": skipped}
+    cordon(name, True)
     evicted, failed = [], []
     for ref in evict:
         body = client.V1Eviction(metadata=client.V1ObjectMeta(name=ref["name"],

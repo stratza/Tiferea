@@ -127,6 +127,10 @@ config:
   # Users + session signing key. Give each release in one namespace its own.
   authSecretName: tifera-auth
   sessionTTLSeconds: 43200
+  # Behind an Ingress: the ingress controller's pod IPs or CIDR, comma-separated
+  # (e.g. "10.42.0.0/16"). Their X-Forwarded-For becomes the client IP for the
+  # action log and the per-IP sign-in limit. Empty: only 127.0.0.1 is trusted.
+  trustedProxies: ""
   maxSessionsPerUser: 32
   maxKubectlPerUser: 4
   actionLogRetentionDays: 90

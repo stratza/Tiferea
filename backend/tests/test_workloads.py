@@ -133,21 +133,31 @@ def test_restart_refuses_paused_rollout(monkeypatch):
         workloads.act("Deployment", "ns", "x", "restart", {})
 
 
-def _pod(name, ns="web", owner=None, phase="Running", **meta):
-    return {"metadata": {"name": name, "namespace": ns,
-                         "ownerReferences": [{"kind": owner}] if owner else [], **meta},
+def _pod(name, ns="web", owner=None, phase="Running", controller=True, **meta):
+    refs = [{"kind": owner, "controller": controller}] if owner else []
+    return {"metadata": {"name": name, "namespace": ns, "ownerReferences": refs, **meta},
             "status": {"phase": phase}}
 
 
 def test_drain_plan():
-    evict, skipped = nodes.drain_plan([
+    pods = [
         _pod("api-1", owner="ReplicaSet"), _pod("agent", owner="DaemonSet"),
         _pod("etcd", ns="kube-system", annotations={nodes.MIRROR: "abc"}),
         _pod("job-1", owner="Job", phase="Succeeded"), _pod("bare"),
-        _pod("tifera-0", ns="tifera", owner="ReplicaSet")], "tifera", "tifera-0")
-    assert [p["name"] for p in evict] == ["api-1", "bare"]
+        _pod("adopted", owner="ConfigMap", controller=False),
+        _pod("tifera-0", ns="tifera", owner="ReplicaSet")]
+    evict, skipped = nodes.drain_plan(pods, "tifera", "tifera-0")
+    # Nothing would recreate a pod without a controller: kept unless forced.
+    assert [p["name"] for p in evict] == ["api-1"]
     assert {p["name"]: p["reason"].split(" ")[0] for p in skipped} == \
-        {"agent": "DaemonSet", "etcd": "static", "job-1": "already", "tifera-0": "this"}
+        {"agent": "DaemonSet", "etcd": "static", "job-1": "already", "bare": "not",
+         "adopted": "not", "tifera-0": "this"}
+    assert [p["name"] for p in skipped if p.get("unmanaged")] == ["bare", "adopted"]
+
+    evict, skipped = nodes.drain_plan(pods, "tifera", "tifera-0", force=True)
+    assert [(p["name"], p.get("unmanaged", False)) for p in evict] == \
+        [("api-1", False), ("bare", True), ("adopted", True)]
+    assert "bare" not in {p["name"] for p in skipped}
 
 
 def test_node_summary():

@@ -243,6 +243,8 @@ spec:
             #   value: "1"
             # - name: TIFERA_CLUSTER_NAME      # shown in the top bar and tab title
             #   value: prod-eu-1
+            # - name: TIFERA_TRUSTED_PROXIES   # behind an Ingress: the ingress pods'
+            #   value: 10.42.0.0/16            # IPs/CIDR, so the real client IP is used
             # - name: TIFERA_OTHER_CONSOLES    # top-bar switcher to other clusters
             #   value: "prod-us=https://tifera.prod-us.example.com,staging=https://tifera.staging.example.com"
             # - name: TIFERA_AUDIT_WEBHOOK_URL # copy each action-log entry here

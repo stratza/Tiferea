@@ -73,6 +73,31 @@ def test_node_shell_reaping_rule():
     assert nodeshell.stale(nodeshell.IDLE_GRACE_SECONDS + 1, has_session=False)
     assert not nodeshell.stale(3600, has_session=True)
     assert nodeshell.stale(nodeshell.MAX_AGE_SECONDS + 1, has_session=True)
+    # feature turned off: even a fresh pod in use goes
+    assert nodeshell.stale(5, has_session=True, enabled=False)
+
+
+def test_reaper_removes_node_shells_when_the_feature_is_off(monkeypatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    pod = SimpleNamespace(metadata=SimpleNamespace(
+        name="tifera-node-shell-ab-cd", creation_timestamp=datetime.now(UTC)))
+    deleted = []
+
+    class V1:
+        def list_namespaced_pod(self, ns, label_selector):
+            return SimpleNamespace(items=[pod])
+
+        def delete_namespaced_pod(self, name, ns, grace_period_seconds):
+            deleted.append(name)
+
+    monkeypatch.setattr(nodeshell.client, "CoreV1Api", V1)
+    monkeypatch.setattr(cfg, "NODE_SHELL", True)
+    nodeshell.Reaper().sweep()
+    assert deleted == []                       # fresh, feature on: grace to connect
+    monkeypatch.setattr(cfg, "NODE_SHELL", False)
+    nodeshell.Reaper().sweep()
+    assert deleted == ["tifera-node-shell-ab-cd"]
 
 
 def test_node_shell_pods_are_protected(monkeypatch):

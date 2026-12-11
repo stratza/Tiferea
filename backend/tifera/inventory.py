@@ -52,6 +52,9 @@ def pod_summary(pod) -> dict:
             break
     if pod.metadata.deletion_timestamp is not None:
         reason = "Terminating"
+    # "Kind/name" of the controlling owner, "" for a bare pod: deleting a bare
+    # pod loses it for good, which the UI must say before a restart.
+    ctrl = next((o for o in (pod.metadata.owner_references or []) if o.controller), None)
     return {
         "uid": pod.metadata.uid,
         "namespace": pod.metadata.namespace,
@@ -63,6 +66,7 @@ def pod_summary(pod) -> dict:
         if pod.metadata.creation_timestamp else None,
         "restarts": sum(c["restarts"] for c in containers),
         "labels": pod.metadata.labels or {},
+        "controller": f"{ctrl.kind}/{ctrl.name}" if ctrl else "",
         "containers": containers,
     }
 

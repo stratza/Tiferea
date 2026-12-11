@@ -19,6 +19,7 @@ import glob
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -37,6 +38,44 @@ log = logging.getLogger("tifera.terminal")
 
 # sink(chunk) receives PTY output; sink(None) means the session ended.
 Sink = Callable[[bytes | None], None]
+
+
+_HANDSHAKE = re.compile(r"Handshake status (\d{3})")
+_STATUS_MESSAGE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def describe_exec_error(exc: BaseException) -> str:
+    """A sentence for the user from an exec failure. The websocket client
+    reports a refused upgrade as status 0 with "Handshake status 404 ..."
+    plus every response header; the API server's own message sits in the
+    JSON body at the end."""
+    text = str(getattr(exc, "reason", None) or exc)
+    status = getattr(exc, "status", 0) or 0
+    if m := _HANDSHAKE.search(text):
+        status = int(m.group(1))
+    found = _STATUS_MESSAGE.search(text)
+    detail = found.group(1).replace('\\"', '"') if found else ""
+    low = (detail or text).lower()
+    if status == 404 or ("not found" in low and "container" not in low):
+        return ("the pod no longer exists - it may have been deleted or replaced "
+                "by a new one; pick it again in the inventory")
+    if status == 403:
+        return "Kubernetes refused the exec (TifEra's ServiceAccount needs pods/exec here)"
+    if "not valid for pod" in low:
+        return f"that container does not exist in this pod ({detail})"
+    if "does not have a host assigned" in low:
+        return ("the pod is still waiting for a node (Pending), so nothing runs yet; "
+                "its events say why it cannot be scheduled")
+    # The runtime says "container not found" for a container that is defined
+    # but has not started (image pull failing, crash loop between restarts).
+    if "container not found" in low or "not running" in low or "containercreating" in low \
+            or "waiting" in low:
+        return ("the container is not running (still starting, or failing to start), so there "
+                "is nothing to open a shell in; its status and events say why")
+    if status >= 500:
+        return f"the node could not start the shell ({detail or f'HTTP {status}'})"
+    first = (detail or text).strip().splitlines()[0] if (detail or text).strip() else ""
+    return first[:200] or type(exc).__name__
 
 
 class ShellNotFound(RuntimeError):

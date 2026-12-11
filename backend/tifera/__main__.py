@@ -42,7 +42,8 @@ def main() -> None:
         "enabled" if cfg.ANONYMOUS_VIEWER else "disabled", cfg.KUBECTL_MIN_ROLE)
 
     uvicorn.run("tifera.app:app", host="0.0.0.0", port=cfg.LISTEN_PORT,
-                log_config=None)
+                log_config=None, proxy_headers=True,
+                forwarded_allow_ips=cfg.TRUSTED_PROXIES or None)
 
 
 if __name__ == "__main__":

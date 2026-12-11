@@ -12,7 +12,9 @@ itself. That namespace must admit privileged pods (no Pod Security
 "baseline"/"restricted" enforcement) when the feature is on.
 
 A reaper deletes node-shell pods nobody has a terminal on (after a short
-grace) and any older than MAX_AGE.
+grace) and any older than MAX_AGE. It also runs with the feature off: a
+privileged pod left from before (a restart, or the feature just turned off)
+must not live on until its activeDeadlineSeconds.
 """
 
 import hashlib
@@ -116,25 +118,30 @@ def create(node: str, user: str) -> dict:
     raise NodeShellError(f"node shell pod did not start within {START_TIMEOUT}s")
 
 
-def _delete(v1, name: str) -> None:
+def _delete(v1, name: str) -> bool:
+    """False if the pod could not be deleted (it is gone otherwise)."""
     try:
         v1.delete_namespaced_pod(name, cfg.NAMESPACE, grace_period_seconds=0)
     except client.ApiException as exc:
         if exc.status != 404:
             log.warning("could not delete node shell pod %s: %s", name, exc.reason)
+            return False
+    return True
 
 
-def stale(pod_age: float, has_session: bool) -> bool:
+def stale(pod_age: float, has_session: bool, enabled: bool = True) -> bool:
+    if not enabled:
+        return True             # feature off: no node shell may remain
     return pod_age > MAX_AGE_SECONDS or (not has_session and pod_age > IDLE_GRACE_SECONDS)
 
 
 class Reaper:
     def __init__(self) -> None:
         self._stop = threading.Event()
+        self._warned: set[str] = set()
 
     def start(self) -> None:
-        if cfg.NODE_SHELL:
-            threading.Thread(target=self._run, name="nodeshell-reaper", daemon=True).start()
+        threading.Thread(target=self._run, name="nodeshell-reaper", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -154,10 +161,16 @@ class Reaper:
             created = pod.metadata.creation_timestamp
             age = (now - created).total_seconds() if created else 0
             active = bool(presence.sessions_for(target_key(cfg.NAMESPACE, name, CONTAINER)))
-            if stale(age, active):
-                log.info("removing node shell pod %s (age %ds, %s)", name, age,
-                         "in use" if active else "no open terminal")
-                _delete(v1, name)
+            if not stale(age, active, cfg.NODE_SHELL):
+                continue
+            log.info("removing node shell pod %s (age %ds, %s)", name, age,
+                     "node shell is off" if not cfg.NODE_SHELL
+                     else "in use" if active else "no open terminal")
+            if not _delete(v1, name) and name not in self._warned:
+                # Without the node-shell Role TifEra cannot delete it: say how, once.
+                self._warned.add(name)
+                log.warning("node shell pod %s is still running; delete it with: "
+                            "kubectl -n %s delete pod %s", name, cfg.NAMESPACE, name)
 
 
 reaper = Reaper()

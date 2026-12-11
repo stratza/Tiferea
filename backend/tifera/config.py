@@ -40,6 +40,12 @@ DATA_DIR = os.environ.get("TIFERA_DATA_DIR", "/data")
 # the pod's limit.
 THREADPOOL_SIZE = _int("TIFERA_THREADPOOL", 100)
 
+# Proxies (IPs or CIDRs, comma-separated) whose X-Forwarded-For is believed.
+# Behind an Ingress every request comes from the ingress pod; without this the
+# action log and the per-IP sign-in throttle see that pod, not the client.
+# Empty keeps uvicorn's default (127.0.0.1 only). Never "*" on a reachable port.
+TRUSTED_PROXIES = os.environ.get("TIFERA_TRUSTED_PROXIES", "").strip()
+
 # Terminal behaviour
 IDLE_TIMEOUT_SECONDS = _int("TIFERA_IDLE_TIMEOUT", 30 * 60)
 # Grace ≤ 10 s so presence clears promptly after a drop.
