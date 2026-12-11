@@ -5,7 +5,8 @@ binary WebSocket stream. Transfers are `cat`/`tar` pipes; nothing
 is staged on TifEra's own filesystem.
 
 The exec protocol cannot half-close stdin, so commands that read from stdin
-use `head -c <n>` with an exact byte count instead of waiting for EOF.
+use `head -c <n>` with an exact byte count instead of waiting for EOF. They
+must also keep the exec's stdout open until the copy ends (see write_file).
 
 User-supplied paths always follow a `--` so a name like `-rf` is an operand,
 never an option (GNU coreutils and busybox both honour `--`).
@@ -22,6 +23,7 @@ from collections.abc import Iterator
 from kubernetes import client
 from kubernetes.stream import stream
 from kubernetes.stream.ws_client import ERROR_CHANNEL
+from websocket import WebSocketException
 
 log = logging.getLogger("tifera.fsops")
 
@@ -111,6 +113,10 @@ def run(namespace: str, pod: str, container: str, argv: list[str], *,
         if ws.peek_stderr():
             err += ws.read_stderr()
         code, msg = _exit_info(ws)
+    except (OSError, WebSocketException) as exc:
+        # The server ended the stream mid-transfer (reset, broken pipe):
+        # an ExecError the caller maps to a message, not a 500.
+        raise ExecError(f"exec stream lost: {exc or type(exc).__name__}") from exc
     finally:
         ws.close()
     if code != 0 and not err and msg:
@@ -219,12 +225,44 @@ def read_file(namespace: str, pod: str, container: str, path: str,
     return out
 
 
+# Prints a file's size (through symlinks), or "?" when it is not a regular
+# file (/dev/null and /proc report 0) or the container has neither stat nor wc.
+_SIZE_FN = ('sz() { [ -f "$1" ] || { echo "?"; return; }; '
+            'stat -L -c %s -- "$1" 2>/dev/null || { wc -c < "$1"; } 2>/dev/null || echo "?"; }')
+
+
+def write_script(path: str, size: int, append: bool) -> str:
+    """The shell for write_file. The trailing size report keeps the shell -
+    and so the exec's stdout - alive until `head` is done: as the last
+    command of `sh -c` the writer is exec'd with stdout on the file, the
+    stream's stdout closes at once, and containerd 2.x then ends the session
+    while stdin is still arriving, leaving a truncated file behind a zero
+    exit status. The sizes printed ("<before> <after>") are then checked."""
+    q = shlex.quote(path)
+    before = f"$(sz {q})" if append else "0"
+    return (f"{_SIZE_FN}; b={before}; head -c {size} {'>>' if append else '>'} {q} || exit $?; "
+            f'echo "$b $(sz {q})"')
+
+
+def written_bytes(report: bytes, append: bool) -> int | None:
+    """Bytes the write added, from write_script's report; None when the
+    container could not tell (no stat or wc)."""
+    parts = report.decode("ascii", "replace").split()
+    if len(parts) < 2 or not (parts[-2].isdigit() and parts[-1].isdigit()):
+        return None
+    before, after = int(parts[-2]), int(parts[-1])
+    return after - before if append else after
+
+
 def write_file(namespace: str, pod: str, container: str, path: str,
                data: bytes, *, append: bool = False) -> None:
-    redirect = ">>" if append else ">"
-    _check(namespace, pod, container,
-           ["sh", "-c", f"head -c {len(data)} {redirect} {shlex.quote(path)}"],
-           stdin_bytes=data, timeout=300)
+    out = _check(namespace, pod, container,
+                 ["sh", "-c", write_script(path, len(data), append)],
+                 stdin_bytes=data, timeout=300)
+    got = written_bytes(out, append)
+    if got is not None and got != len(data):
+        raise ExecError(f"incomplete write: {got} of {len(data)} bytes reached {path} "
+                        "(the exec stream was cut) - try again")
 
 
 # -- download: streamed, directories as tar.gz -----------------------

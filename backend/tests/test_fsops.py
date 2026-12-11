@@ -2,6 +2,8 @@
 transport is replaced by fakes)."""
 
 import json
+import shutil
+import subprocess
 
 import pytest
 
@@ -129,3 +131,73 @@ def test_download_tar_separates_name(monkeypatch):
     monkeypatch.setattr(fsops, "_connect", fake_connect)
     list(fsops.download("ns", "p", "c", "/data/-weird/", as_tar=True))
     assert seen["argv"] == ["tar", "-cz", "-C", "/data", "--", "-weird"]
+
+
+def _fake_write(monkeypatch, report: bytes):
+    seen = {}
+
+    def fake_run(namespace, pod, container, argv, *, stdin_bytes=None, timeout=60):
+        seen["argv"], seen["stdin"] = argv, stdin_bytes
+        return 0, report, b""
+
+    monkeypatch.setattr(fsops, "run", fake_run)
+    return seen
+
+
+def test_write_keeps_the_shell_alive_and_checks_the_size(monkeypatch):
+    seen = _fake_write(monkeypatch, b"0 5\n")
+    fsops.write_file("ns", "p", "c", "/tmp/a b", b"hello")
+    script = seen["argv"][2]
+    assert seen["stdin"] == b"hello"
+    # The writer must not be the last command: exec'd with stdout on the file,
+    # it lets containerd 2.x end the session mid-copy (truncated file, exit 0).
+    assert "head -c 5 > '/tmp/a b' || exit $?;" in script
+    assert script.rstrip().endswith('echo "$b $(sz \'/tmp/a b\')"')
+
+    _fake_write(monkeypatch, b"0 3\n")
+    with pytest.raises(fsops.ExecError, match="3 of 5 bytes"):
+        fsops.write_file("ns", "p", "c", "/f", b"hello")
+
+
+def test_append_checks_the_bytes_added(monkeypatch):
+    seen = _fake_write(monkeypatch, b"10 15\n")
+    fsops.write_file("ns", "p", "c", "/f", b"hello", append=True)
+    assert "b=$(sz /f); head -c 5 >> /f" in seen["argv"][2]
+    _fake_write(monkeypatch, b"10 12\n")
+    with pytest.raises(fsops.ExecError, match="incomplete write"):
+        fsops.write_file("ns", "p", "c", "/f", b"hello", append=True)
+    # no stat/wc in the container: nothing to compare, the write still stands
+    _fake_write(monkeypatch, b"? ?\n")
+    fsops.write_file("ns", "p", "c", "/f", b"hello", append=True)
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX sh")
+def test_write_script_in_a_real_shell(tmp_path):
+    target = (tmp_path / "out.bin").as_posix()
+    data = bytes(range(256)) * 300
+
+    def write(payload, append):
+        p = subprocess.run(["sh", "-c", fsops.write_script(target, len(payload), append)],
+                           input=payload, capture_output=True, timeout=30, check=True)
+        return fsops.written_bytes(p.stdout, append)
+
+    assert write(data, False) == len(data)
+    assert write(b"tail", True) == 4
+    with open(target, "rb") as f:
+        assert f.read() == data + b"tail"
+    # not a regular file: nothing to compare, so no false "incomplete write"
+    p = subprocess.run(["sh", "-c", fsops.write_script("/dev/null", 3, False)],
+                       input=b"abc", capture_output=True, timeout=30, check=True)
+    assert fsops.written_bytes(p.stdout, False) is None
+
+
+def test_cut_exec_stream_is_an_exec_error(monkeypatch):
+    class Cut(FakeExec):
+        def write_stdin(self, data):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    fake = Cut()
+    monkeypatch.setattr(fsops, "_connect", lambda *a, **k: fake)
+    with pytest.raises(fsops.ExecError, match="exec stream lost"):
+        fsops.run("ns", "p", "c", ["true"], stdin_bytes=b"x")
+    assert fake.closed

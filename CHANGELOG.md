@@ -4,6 +4,24 @@ All notable changes to TifEra are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Uploads and editor saves could be silently truncated.** A file write ran
+  `sh -c "head -c <n> > file"`, so the shell exec'd `head` with its stdout on
+  the file and the exec's stdout stream closed at once. On containerd 2.x
+  (k3s 1.37, for example) the runtime then ends the session while stdin is
+  still arriving. Files above roughly 200 KB were cut to a multiple of
+  32/64 KiB while the API answered 200, and a 16 MiB upload chunk failed with
+  a 500 (connection reset). Found on a live k3s cluster, where 0.1.0 through
+  0.4.0 all lose data this way. The shell now stays alive until the copy
+  ends and reports the file's size before and after, and TifEra compares it
+  with the bytes sent: a short write is an error ("incomplete write: X of
+  Y bytes"), not a success. Containers without `stat` and `wc` skip the
+  comparison. A cut exec stream is now a 400 "exec stream lost" instead of
+  an unhandled 500. Uploads of 1 KB to 16 MiB, 3-chunk uploads and 900 KB
+  editor saves were checksummed intact on the same cluster.
+
 ## [0.4.0] - 2026-12-11
 
 The biggest release so far. TifEra goes from "a shell and logs for any pod"
