@@ -7,7 +7,7 @@
 <br/>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/stratza/tiferea/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI&labelColor=1a1a1a)](https://github.com/stratza/tiferea/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.1-6e6e6e?style=for-the-badge&labelColor=1a1a1a)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.0-6e6e6e?style=for-the-badge&labelColor=1a1a1a)](CHANGELOG.md)
 [![Kubernetes](https://img.shields.io/badge/kubernetes-%E2%89%A5%201.27-4a4a4a?style=for-the-badge&logo=kubernetes&logoColor=white&labelColor=1a1a1a)](deploy/)
 [![License](https://img.shields.io/badge/license-MIT-9e9e9e?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
 
@@ -90,16 +90,16 @@ Two invariants define it:
 **From a published release** (multi-arch image on GHCR):
 
 ```sh
-kubectl apply -f https://github.com/stratza/tiferea/releases/latest/download/tifera-0.4.1.yaml
-# …or Helm:  helm install tifera oci://ghcr.io/stratza/charts/tifera --version 0.4.1 -n tifera --create-namespace
+kubectl apply -f https://github.com/stratza/tiferea/releases/latest/download/tifera-0.5.0.yaml
+# …or Helm:  helm install tifera oci://ghcr.io/stratza/charts/tifera --version 0.5.0 -n tifera --create-namespace
 kubectl -n tifera port-forward svc/tifera 8080:80   # → http://localhost:8080
 ```
 
 **From source** (build into a local cluster):
 
 ```sh
-docker build -t tifera:0.4.1 backend
-kind load docker-image tifera:0.4.1   # or: k3d image import tifera:0.4.1
+docker build -t tifera:0.5.0 backend
+kind load docker-image tifera:0.5.0   # or: k3d image import tifera:0.5.0
 kubectl apply -f deploy/tifera.yaml
 kubectl -n tifera port-forward svc/tifera 8080:80
 ```
@@ -189,9 +189,9 @@ At runtime TifEra pulls nothing (kubectl, xterm.js and fonts are baked in). [`de
 **1. On a machine with internet access** (docker, podman or skopeo):
 
 ```sh
-curl -fsSLO https://github.com/stratza/tiferea/releases/download/v0.4.1/tifera-airgap.sh
+curl -fsSLO https://github.com/stratza/tiferea/releases/download/v0.5.0/tifera-airgap.sh
 bash tifera-airgap.sh bundle                       # add --platform linux/arm64, or linux/amd64,linux/arm64
-# -> tifera-airgap-0.4.1-linux-amd64.tar.gz (+ .sha256)
+# -> tifera-airgap-0.5.0-linux-amd64.tar.gz (+ .sha256)
 ```
 
 The bundle holds the TifEra image, the helper image for debug containers and the node shell (`busybox:1.36`), the manifest, the Helm chart, the script and `SHA256SUMS`. From a checkout, `deploy/tifera-airgap.sh bundle --build` builds the image instead of pulling it.
@@ -199,8 +199,8 @@ The bundle holds the TifEra image, the helper image for debug containers and the
 **2. Inside the air gap**, with kubectl (or helm) and a registry:
 
 ```sh
-sha256sum -c tifera-airgap-0.4.1-linux-amd64.tar.gz.sha256
-tar xzf tifera-airgap-0.4.1-linux-amd64.tar.gz && cd tifera-airgap-0.4.1-linux-amd64
+sha256sum -c tifera-airgap-0.5.0-linux-amd64.tar.gz.sha256
+tar xzf tifera-airgap-0.5.0-linux-amd64.tar.gz && cd tifera-airgap-0.5.0-linux-amd64
 ./tifera-airgap.sh up --registry registry.internal:5000            # verify + push + apply the manifest
 ./tifera-airgap.sh up --registry harbor.corp/ops --helm -f my-values.yaml   # or the Helm chart
 ./tifera-airgap.sh up --import k3s                                  # no registry: import into this node
@@ -208,7 +208,7 @@ tar xzf tifera-airgap-0.4.1-linux-amd64.tar.gz && cd tifera-airgap-0.4.1-linux-a
 
 `up` runs `verify` (checksums), `load` (push to the registry with docker/podman/skopeo, `--insecure` for plain HTTP, or `--import k3s|containerd|kind|k3d|minikube|docker`) and `install` (rewrites the image references, points `TIFERA_DEBUG_IMAGE`/`TIFERA_NODE_SHELL_IMAGE` at the mirrored helper, applies and waits for the rollout). Each step also runs on its own; `install --dry-run` prints what would be applied, and `./tifera-airgap.sh help` lists every option. It warns when the cluster has no default StorageClass or runs nodes of another architecture than the bundle.
 
-<sub>By hand instead: `docker save` the image and `busybox:1.36`, load or push them inside, then `sed 's#image: tifera:0.4.1#image: registry.internal/tifera:0.4.1#' deploy/tifera.yaml | kubectl apply -f -` (Helm: `--set image.repository=…,image.tag=0.4.1,config.debugImage=…`).</sub>
+<sub>By hand instead: `docker save` the image and `busybox:1.36`, load or push them inside, then `sed 's#image: tifera:0.5.0#image: registry.internal/tifera:0.5.0#' deploy/tifera.yaml | kubectl apply -f -` (Helm: `--set image.repository=…,image.tag=0.5.0,config.debugImage=…`).</sub>
 </details>
 
 <details>
