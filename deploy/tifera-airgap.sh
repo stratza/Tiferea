@@ -16,7 +16,7 @@
 # Needs bash 3.2+ (macOS works). Run "./tifera-airgap.sh help" for every option.
 set -euo pipefail
 
-DEFAULT_VERSION="0.5.0"
+DEFAULT_VERSION="0.5.1"
 DEFAULT_REPO="stratza/tiferea"
 # Default of TIFERA_DEBUG_IMAGE and TIFERA_NODE_SHELL_IMAGE.
 DEFAULT_HELPER="busybox:1.36"
@@ -146,7 +146,7 @@ norm_registry() {
   printf '%s\n' "$r"
 }
 
-# registry + "ghcr.io/stratza/tifera:0.5.0" -> registry/tifera:0.5.0
+# registry + "ghcr.io/stratza/tifera:0.5.1" -> registry/tifera:0.5.1
 retarget() { printf '%s/%s\n' "$1" "${2##*/}"; }
 
 ref_repo() { local last=${1##*/}; if [[ $last == *:* ]]; then printf '%s\n' "${1%:*}"; else printf '%s\n' "$1"; fi; }
