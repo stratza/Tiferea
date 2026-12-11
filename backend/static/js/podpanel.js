@@ -14,6 +14,7 @@ import { icon } from './icons.js';
 import { healthTone, statusText } from './pods.js';
 import { loadDiagnosis } from './diagnosis.js';
 import { loadRunbooks } from './runbooks.js';
+import { confirmDialog } from './dialog.js';
 
 function usageCell(usage, requestQ, limitQ, fmt, toNumber) {
   const cell = el('div');
@@ -34,18 +35,32 @@ function usageCell(usage, requestQ, limitQ, fmt, toNumber) {
   return cell;
 }
 
+// What deleting this pod leads to, in one sentence (pod.controller is
+// "Kind/name" or "" from the inventory).
+export function restartOutcome(pod) {
+  const [kind] = (pod.controller || '').split('/');
+  if (!pod.controller) return 'It has no controller, so nothing recreates it.';
+  if (kind === 'Job') return 'Its Job may start a new pod, depending on its retry settings.';
+  return `Its ${kind === 'ReplicaSet' ? 'Deployment' : kind} starts a fresh copy right away, usually on the same node.`;
+}
+
 // Delete a pod so its controller reschedules it. Shared by the pod page and Home.
 export async function restartPod(pod) {
   const { namespace, name } = pod;
-  const q1 = `Restart pod ${namespace}/${name}? It is deleted and its controller reschedules it.`;
-  if (!window.confirm(q1)) return;
-  // Extra, explicit confirmation before killing our own console.
-  if (isSelfPod(namespace, name) && !window.confirm(
-      'This is the TifEra pod itself. Deleting it will TERMINATE YOUR CONSOLE '
-      + 'and every open session. Really proceed?')) return;
+  const self = isSelfPod(namespace, name);
+  const bare = !pod.controller;
+  if (!await confirmDialog({
+    title: bare ? `Delete ${name} for good?` : `Restart ${name}?`, danger: true,
+    message: [`The pod is deleted. ${restartOutcome(pod)}`,
+      self ? 'This is the TifEra console itself: your console and every open session stop until it is back.' : null,
+      bare ? 'Recreating it would need its original manifest.' : 'Anything stored only inside the pod (not on a volume) is lost.']
+      .filter(Boolean),
+    confirmText: bare ? 'Delete pod' : 'Restart pod',
+    // Losing it for good, or cutting off this console, needs the name typed.
+    typeToConfirm: bare || self ? name : '' })) return;
   try {
     await api(`/api/pods/${namespace}/${name}?${qsClient()}`, { method: 'DELETE' });
-    toast(`Pod ${name} deleted. Its controller will reschedule it.`, 'info');
+    toast(bare ? `Pod ${name} deleted.` : `Pod ${name} deleted. A fresh copy is starting.`, 'info');
   } catch (e) {
     toast(`Restart failed: ${e.message}`, 'error');
   }

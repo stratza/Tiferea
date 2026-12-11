@@ -4,6 +4,7 @@
 
 import { el } from './util.js';
 import { icon } from './icons.js';
+import { confirmDialog } from './dialog.js';
 
 export function managedBanner(m) {
   if (!m) return null;
@@ -13,7 +14,16 @@ export function managedBanner(m) {
       el('div', { class: 'managed-hint', text: m.hint })));
 }
 
-export function confirmManaged(m, what) {
+// The warning a change dialog carries when a GitOps tool owns the object.
+export function managedNote(m) {
+  if (!m) return null;
+  return el('div', { class: 'modal-list bad' },
+    el('div', { class: 'modal-list-label', text: `Managed by ${m.tool}${m.source ? ` (${m.source})` : ''}` }),
+    el('div', { class: 'modal-text', text: `${m.hint} A change made here is likely to be undone by the next sync.` }));
+}
+
+export async function confirmManaged(m, what) {
   if (!m) return true;
-  return window.confirm(`${m.tool} manages this object (${m.source}).\n\n${m.hint}\n\n${what} anyway?`);
+  return confirmDialog({ title: `${what} anyway?`, message: `${m.tool} manages this object.`,
+    extra: managedNote(m), confirmText: `${what} anyway`, danger: true });
 }

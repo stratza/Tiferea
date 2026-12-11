@@ -5,6 +5,7 @@ import { $, api, el, fmtBytes, fmtTime, toast } from './util.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { TERM_FONT, termTheme } from './terminal.js';
 import { icon } from './icons.js';
+import { confirmDialog } from './dialog.js';
 
 const TAB_ID = 'recordings';
 
@@ -38,7 +39,8 @@ export function openRecordings() {
                     text: `${r.timestamp ? fmtTime(r.timestamp) : ''} · ${fmtBytes(r.size)}` })),
       el('button', { class: 'rec-del', title: `Delete ${r.name}`, 'aria-label': `Delete ${r.name}`, onclick: async (e) => {
         e.stopPropagation();
-        if (!window.confirm(`delete recording ${r.name}?`)) return;
+        if (!await confirmDialog({ title: 'Delete this recording?', danger: true, confirmText: 'Delete',
+          message: `${r.title || r.name} is deleted from TifEra's storage. There is no undo.` })) return;
         try { await api(`/api/recordings/${encodeURIComponent(r.name)}`, { method: 'DELETE' }); load(); }
         catch (err) { toast(`delete failed: ${err.message}`, 'error'); }
       } }, icon('trash', 15)))));
@@ -54,7 +56,7 @@ export function openRecordings() {
     current = buildPlayer(rec, text, player);
   }
 
-  addTab({ id: TAB_ID, title: 'Recordings', icon: 'record', kind: 'tools', el: root,
+  addTab({ intro: 'recordings', id: TAB_ID, title: 'Recordings', icon: 'record', kind: 'tools', el: root,
            restore: { kind: 'recordings' },
            onClose: () => current?.stop() });
   load();

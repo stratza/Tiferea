@@ -21,6 +21,7 @@ import { initSettings, openSettings } from './settings.js';
 import { initWorkspace, restoreWorkspace } from './workspace.js';
 import { initAuth, userMenu } from './auth.js';
 import { currentView, onViewChange, showHome } from './tabs.js';
+import { SCREENS, initHelp, openHelp, setHelpActions } from './help.js';
 import { icon, logoMark } from './icons.js';
 import { isIssue } from './pods.js';
 
@@ -44,6 +45,29 @@ applyTheme(localStorage.getItem('tifera.theme') || 'dark');
 $('#theme-btn').addEventListener('click', () =>
   applyTheme(document.body.dataset.theme === 'dark' ? 'light' : 'dark'));
 $('#settings-btn').addEventListener('click', openSettings);
+$('#help-btn').addEventListener('click', () => openHelp());
+initHelp();
+
+// The sidebar shows labels; collapsed it is the icon rail. Narrow windows
+// start collapsed unless the user chose otherwise.
+function setNavCollapsed(on, remember = true) {
+  document.body.classList.toggle('nav-collapsed', on);
+  $('#nav-collapse .nav-label').textContent = on ? 'Expand menu' : 'Collapse menu';
+  $('#nav-collapse').setAttribute('aria-expanded', String(!on));
+  if (remember) localStorage.setItem('tifera.navCollapsed', on ? '1' : '0');
+}
+{
+  const saved = localStorage.getItem('tifera.navCollapsed');
+  setNavCollapsed(saved === null ? window.innerWidth < 1280 : saved === '1', false);
+  $('#nav-collapse').addEventListener('click', () =>
+    setNavCollapsed(!document.body.classList.contains('nav-collapsed')));
+}
+// Each sidebar entry explains its page on hover (same text as the page intro).
+for (const btn of document.querySelectorAll('#rail .nav-item')) {
+  const key = btn.dataset.open || (btn.dataset.view === 'home' ? 'home' : null)
+    || { 'inv-btn': 'inventory', 'bcast-toggle': 'broadcast' }[btn.id];
+  if (key && SCREENS[key]) btn.title = SCREENS[key].text;
+}
 
 // -- the app, wired once a session exists ------------------------------
 
@@ -77,7 +101,9 @@ function boot(user) {
   if (!canKubectl()) document.querySelector('[data-open="kubectl"]')?.classList.add('hidden');
   // Users limited to some namespaces get no cluster-scoped views.
   if (user.restrict) document.querySelector('[data-open="nodes"]')?.classList.add('hidden');
+  hideEmptyNavGroups();
   initCluster();
+  registerHelpActions();
 
   initRail();
   initSidebar();
@@ -100,6 +126,37 @@ function boot(user) {
   initSettings();
   initWorkspace();
   connect();
+}
+
+// A group heading whose every entry is hidden for this role goes too.
+function hideEmptyNavGroups() {
+  for (const head of document.querySelectorAll('#rail .nav-group')) {
+    let n = head.nextElementSibling;
+    let any = false;
+    while (n && !n.classList.contains('nav-group') && !n.classList.contains('rail-spacer')) {
+      if (!n.classList.contains('hidden')) any = true;
+      n = n.nextElementSibling;
+    }
+    head.classList.toggle('hidden', !any);
+  }
+}
+
+function revealInventory() {
+  if (document.body.classList.contains('inv-hidden')) $('#inv-btn').click();
+  $('#filter')?.focus();
+}
+
+// What the help center's buttons may open: only what this user can use.
+function registerHelpActions() {
+  const allowed = (v) => {
+    const btn = document.querySelector(`[data-open="${v}"]`);
+    return btn && !btn.classList.contains('hidden') ? OPENERS[v] : undefined;
+  };
+  setHelpActions({
+    palette: openPalette, home: showHome, inventory: revealInventory,
+    ...Object.fromEntries(Object.keys(OPENERS).map((v) => [v, allowed(v)]).filter(([, f]) => f)),
+    broadcast: canOperate() ? toggleBroadcast : undefined,
+  });
 }
 
 function toggleBroadcast() {

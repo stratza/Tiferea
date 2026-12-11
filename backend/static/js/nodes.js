@@ -10,6 +10,7 @@ import { icon } from './icons.js';
 import { healthTone, isIssue, statusText } from './pods.js';
 import { openPod } from './podpanel.js';
 import { openTerminal } from './terminal.js';
+import { confirmDialog, itemList, showModal } from './dialog.js';
 
 function usageBar(used, total, fmt) {
   if (used === null || used === undefined || !total) return el('span', { class: 'muted', text: '–' });
@@ -21,22 +22,66 @@ function usageBar(used, total, fmt) {
     el('span', { class: 'mono', text: `${pct}%` }));
 }
 
-async function nodeAction(name, action, after) {
-  const prompts = {
-    cordon: `Cordon ${name}? No new pods will be scheduled onto it.`,
-    uncordon: `Uncordon ${name}? It accepts new pods again.`,
-    drain: `Drain ${name}?\n\nIt is cordoned, then every pod except DaemonSet and static pods is evicted `
-      + '(PodDisruptionBudgets are honoured). Their controllers recreate them elsewhere.',
-  };
-  if (!window.confirm(prompts[action])) return;
+const ref = (p) => el('span', { class: 'mono', text: `${p.namespace}/${p.name}` });
+
+// Drain: show what would happen (a server-side dry run) before doing it.
+async function confirmDrain(name) {
+  let plan;
   try {
-    const r = await api(`/api/nodes/${encodeURIComponent(name)}/${action}?${qsClient()}`, { method: 'POST' });
+    plan = await api(`/api/nodes/${encodeURIComponent(name)}/drain?dryRun=1&${qsClient()}`, { method: 'POST' });
+  } catch (e) { toast(`Cannot plan the drain: ${e.message}`, 'error'); return null; }
+  const unmanaged = plan.skipped.filter((p) => p.unmanaged);
+  const kept = plan.skipped.filter((p) => !p.unmanaged);
+  const force = el('input', { type: 'checkbox' });
+  const typed = el('input', { class: 'mono', autocomplete: 'off', spellcheck: 'false', 'aria-label': `Type ${name} to confirm` });
+  const content = [
+    el('p', { class: 'modal-text' }, 'The node is cordoned (no new pods), then its pods are evicted: each ',
+      'controller starts a replacement on another node. PodDisruptionBudgets are respected, so a pod that would ',
+      'take its app below the minimum is left for a retry.'),
+    itemList(`${plan.evict.length} pod${plan.evict.length === 1 ? '' : 's'} will move`, plan.evict.map(ref)),
+    plan.evict.length ? null : el('p', { class: 'modal-text', text: 'No pod needs to move: draining only cordons the node.' }),
+    unmanaged.length ? el('div', { class: 'modal-list bad' },
+      el('div', { class: 'modal-list-label',
+        text: `${unmanaged.length} pod${unmanaged.length === 1 ? ' has' : 's have'} no controller` }),
+      el('div', { class: 'modal-text', text: 'Nothing would recreate them: evicting them deletes them for good. '
+        + 'They are left on the node unless you include them.' }),
+      el('ul', {}, ...unmanaged.slice(0, 8).map((p) => el('li', {}, ref(p)))),
+      el('label', { class: 'modal-check' }, force,
+        el('span', { text: `Also delete these ${unmanaged.length} pod${unmanaged.length === 1 ? '' : 's'} (like kubectl drain --force)` }))) : null,
+    kept.length ? itemList(`${kept.length} stay where they are`, kept.map((p) => [ref(p), el('span', { class: 'muted', text: ` - ${p.reason}` })]), 5) : null,
+    el('label', { class: 'modal-field' }, el('span', {}, 'Type ', el('b', { class: 'mono', text: name }), ' to drain it'), typed),
+  ].filter(Boolean);
+  const ok = await showModal({ title: `Drain ${name}?`, tone: 'danger', cancelValue: false, content,
+    buttons: [{ label: 'Cancel', value: false },
+      { label: 'Drain node', value: true, kind: 'danger solid', disabled: () => typed.value.trim() !== name }],
+    initialFocus: () => typed });
+  return ok ? { force: force.checked } : null;
+}
+
+async function nodeAction(name, action, after) {
+  let query = '';
+  if (action === 'drain') {
+    const choice = await confirmDrain(name);
+    if (!choice) return;
+    if (choice.force) query = 'force=1&';
+  } else if (!await confirmDialog(action === 'cordon'
+    ? { title: `Cordon ${name}?`, confirmText: 'Cordon',
+        message: 'No new pods are scheduled onto it. Pods already there keep running. Undo with Uncordon.' }
+    : { title: `Uncordon ${name}?`, confirmText: 'Uncordon',
+        message: 'It accepts new pods again.' })) return;
+  try {
+    const r = await api(`/api/nodes/${encodeURIComponent(name)}/${action}?${query}${qsClient()}`, { method: 'POST' });
     if (action === 'drain') {
-      const parts = [`${r.evicted.length} evicted`];
-      if (r.skipped.length) parts.push(`${r.skipped.length} skipped`);
-      if (r.failed.length) parts.push(`${r.failed.length} could not be evicted: `
-        + r.failed.slice(0, 3).map((f) => `${f.namespace}/${f.name} (${f.reason})`).join(', '));
-      toast(`Drain ${name}: ${parts.join(' · ')}`, r.failed.length ? 'warn' : 'info', 12000);
+      const left = r.skipped.filter((p) => p.unmanaged).length;
+      const parts = [`${r.evicted.length} pod${r.evicted.length === 1 ? '' : 's'} evicted`];
+      if (left) parts.push(`${left} without a controller left in place`);
+      if (r.failed.length) {
+        parts.push(`${r.failed.length} not yet: `
+          + r.failed.slice(0, 3).map((f) => `${f.namespace}/${f.name} (${f.reason})`).join(', ')
+          + '. Drain again once their replacements are running.');
+      }
+      // A partial drain must not fade away unnoticed.
+      toast(`Drain ${name}: ${parts.join(' · ')}`, r.failed.length ? 'error' : 'info', 12000);
     } else {
       toast(`${name} ${action}ed`, 'info');
     }
@@ -45,8 +90,10 @@ async function nodeAction(name, action, after) {
 }
 
 async function nodeShell(name) {
-  if (!window.confirm(`Open a root shell on node ${name}?\n\nA privileged pod is started on the node; `
-    + 'the shell runs in the host\'s namespaces. It is removed when you close the terminal.')) return;
+  if (!await confirmDialog({ title: `Open a root shell on ${name}?`, danger: true, confirmText: 'Open root shell',
+    message: ['A privileged pod starts on the node and you get a root shell on the machine itself, outside any '
+      + 'container. A mistake here can break the node and everything running on it.',
+    'The pod is removed a few minutes after you close the terminal. Opening it is recorded in the action log.'] })) return;
   toast(`Starting a node shell on ${name}…`, 'info', 4000);
   try {
     const r = await api(`/api/nodes/${encodeURIComponent(name)}/shell?${qsClient()}`, { method: 'POST' });
@@ -111,7 +158,7 @@ export function openNodes() {
 
   const onMetrics = () => render();
   on('metrics', onMetrics);
-  addTab({ id: TAB_ID, title: 'Nodes', icon: 'server', kind: 'tools', el: root, restore: { kind: 'nodes' },
+  addTab({ intro: 'nodes', id: TAB_ID, title: 'Nodes', icon: 'server', kind: 'tools', el: root, restore: { kind: 'nodes' },
            onClose: () => { off('metrics', onMetrics); clearInterval(timer); } });
   timer = setInterval(load, 30000);
   load();

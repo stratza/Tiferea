@@ -120,7 +120,7 @@ export function openPodsTable() {
   const onChange = () => schedule();
   on('pods', onChange);
   on('metrics', onChange);
-  addTab({ id: TAB_ID, title: 'Pods', icon: 'table', kind: 'tools', el: root, restore: { kind: 'podstable' },
+  addTab({ intro: 'pods', id: TAB_ID, title: 'Pods', icon: 'table', kind: 'tools', el: root, restore: { kind: 'podstable' },
            onClose: () => { off('pods', onChange); off('metrics', onChange); cancelAnimationFrame(frame); } });
   renderHead();
   render();

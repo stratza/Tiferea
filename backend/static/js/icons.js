@@ -6,6 +6,10 @@ const SVGNS = 'http://www.w3.org/2000/svg';
 // name -> list of [tag, attrs]. Keep shapes simple: they render at 13-18px.
 const SHAPES = {
   home: [['path', { d: 'M4 10.5 12 4l8 6.5V20h-5v-6H9v6H4Z' }]],
+  help: [['circle', { cx: 12, cy: 12, r: 8.5 }], ['path', { d: 'M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.7M12 16.8h.01' }]],
+  info: [['circle', { cx: 12, cy: 12, r: 8.5 }], ['path', { d: 'M12 11v5.5M12 7.8h.01' }]],
+  keyboard: [['rect', { x: 2.5, y: 6, width: 19, height: 12, rx: 2.5 }],
+    ['path', { d: 'M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9' }]],
   server: [['rect', { x: 3.5, y: 4, width: 17, height: 7, rx: 2 }], ['rect', { x: 3.5, y: 13, width: 17, height: 7, rx: 2 }],
     ['path', { d: 'M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6' }]],
   grid: [['rect', { x: 3.5, y: 3.5, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 13.5, y: 3.5, width: 7, height: 7, rx: 1.5 }],

@@ -16,6 +16,7 @@ import { openLogs } from './logsview.js';
 import { joinSession, openTerminal } from './terminal.js';
 import { openActions } from './toolsview.js';
 import * as tree from './tree.js';
+import { openHelp } from './help.js';
 
 const MAX_ATTENTION = 6;
 const MAX_SESSIONS = 6;
@@ -162,11 +163,10 @@ function renderHead(d) {
   }
   const actions = el('div', { class: 'page-actions' },
     canOperate()
-      ? el('button', { onclick: openPalette }, icon('terminal', 15), 'Open a shell')
+      ? el('button', { onclick: openPalette, title: 'Search for a container, then press Enter to open a shell in it' },
+        icon('terminal', 15), 'Open a shell…')
       : el('button', { onclick: openPalette }, icon('search', 15), 'Find a pod'),
-    canOperate() && $('#bcast-toggle')
-      ? el('button', { onclick: () => $('#bcast-toggle').click() }, icon('broadcast', 15), 'Broadcast')
-      : null,
+    el('button', { onclick: () => openHelp(), title: 'How to use TifEra (press ? any time)' }, icon('help', 15), 'Help'),
     canKubectl()
       ? el('button', { class: 'primary', onclick: openKubectl }, icon('code', 15), 'kubectl')
       : el('button', { class: 'primary', onclick: openMetrics }, icon('pulse', 15), 'Metrics'));
@@ -178,6 +178,32 @@ function renderHead(d) {
       el('h1', { class: 'page-title', text: user ? `${greeting()}, ${user}` : greeting() }),
       sub),
     actions);
+}
+
+// First visit: four things to know, until dismissed.
+function renderWelcome() {
+  if (localStorage.getItem('tifera.welcomeDone')) { parts.welcome.replaceChildren(); return; }
+  const op = canOperate();
+  const step = (ico, title, text, onclick) => el('button', { class: 'welcome-step', onclick },
+    el('b', {}, icon(ico, 15), title), el('span', { text }));
+  const dismiss = () => { localStorage.setItem('tifera.welcomeDone', '1'); parts.welcome.replaceChildren(); };
+  parts.welcome.replaceChildren(el('section', { class: 'welcome-card', 'aria-label': 'Welcome' },
+    el('div', { class: 'welcome-top' },
+      el('div', {},
+        el('h2', { text: 'Welcome to TifEra' }),
+        el('p', { text: 'A console for this Kubernetes cluster, in your browser. Four things to know:' })),
+      el('button', { class: 'sm ghost', onclick: dismiss }, 'Got it, hide this')),
+    el('div', { class: 'welcome-steps' },
+      step('search', 'Find anything', 'Press Ctrl K (or click the search bar) and type a pod, workload or page name.',
+        openPalette),
+      step('alert', 'See what is broken', '"Needs attention" below lists unhealthy pods. "Why?" explains each one '
+        + 'and suggests a fix.', () => parts.attention.scrollIntoView({ behavior: 'smooth', block: 'start' })),
+      op ? step('terminal', 'Open a shell', 'In the pod inventory on the left, click a container (the chip under a '
+        + 'pod). It opens as a tab.', () => { revealInventory(); $('#filter')?.focus(); })
+        : step('pulse', 'Watch usage', 'Metrics shows CPU and memory per node and container over the last hour.',
+          openMetrics),
+      step('help', 'Help is one key away', 'Press ? for what each page does, what your role allows, shortcuts '
+        + 'and a glossary.', () => openHelp()))));
 }
 
 function usageCard(label, key, fmt, alt, summary) {
@@ -420,6 +446,7 @@ function build() {
   const host = $('#welcome');
   parts = {
     head: el('div', { class: 'page-head' }),
+    welcome: el('div'),
     kpis: el('div', { class: 'kpis' }),
     attention: el('section', { class: 'card wide', 'aria-label': 'Needs attention' }),
     sessions: el('section', { class: 'card narrow', 'aria-label': 'Live sessions' }),
@@ -427,7 +454,7 @@ function build() {
     activity: el('section', { class: 'card narrow', 'aria-label': 'Recent activity' }),
   };
   host.replaceChildren(el('div', { class: 'page' },
-    parts.head, parts.kpis,
+    parts.head, parts.welcome, parts.kpis,
     el('div', { class: 'row2' }, parts.attention, parts.sessions),
     el('div', { class: 'row2' }, parts.namespaces, parts.activity)));
 }
@@ -436,6 +463,7 @@ function render() {
   if (!parts) build();
   const d = compute();
   renderHead(d);
+  renderWelcome();
   renderKpis(d);
   renderAttention(d);
   renderSessions(d);

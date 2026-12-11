@@ -7,6 +7,30 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **TifEra explains itself.** New users had to guess what an icon rail of
+  15 unlabelled buttons led to, what a container chip did when clicked, and
+  what their role allowed; feedback was "not self-explained, hard to
+  navigate". Now:
+  - the sidebar is labelled and grouped (Cluster, Observe, Tools, History),
+    with Help and Settings at the bottom. Each entry describes its page on
+    hover. "Collapse menu" turns it back into the icon rail (remembered;
+    windows under 1280 px start collapsed). A group whose entries the role
+    hides disappears with them;
+  - every list page (Pods, Workloads, Nodes, Resources, Metrics, Topology,
+    Events, Action log, Runbooks, Snippets, Recordings) opens with a
+    one-line intro saying what it is for, dismissible per page; Help → Pages
+    can bring them all back;
+  - a help center opens on `?` or `F1`, from the sidebar or the account
+    menu. It has five topics. *Start here* covers the everyday tasks, with
+    buttons that open the right page. *Your access* says what the signed-in
+    user's role and namespace grants allow and don't. The others are the
+    pages, the keyboard shortcuts, and a Kubernetes glossary (cordon, drain,
+    PodDisruptionBudget, CrashLoopBackOff, requests and limits...). Its
+    buttons only offer what the user can open;
+  - Home shows a first-visit welcome card with four starting points
+    (search, what is broken, open a shell or, for viewers, watch usage,
+    help), and the inventory a tip that clicking a container opens a shell.
+    The account menu gains "What can I do here?".
 - **Drain shows what it will do before doing it.** `POST
   /api/nodes/{name}/drain?dryRun=1` returns the plan (pods to evict, pods
   left in place and why) without cordoning or logging anything. The console
@@ -18,6 +42,42 @@ adheres to [Semantic Versioning](https://semver.org/).
   what a restart leads to.
 - **`TIFERA_TRUSTED_PROXIES`** (Helm `config.trustedProxies`): the ingress
   controller's pod IPs or CIDR whose `X-Forwarded-For` is trusted. See Fixed.
+
+### Changed
+- **Confirmations say what will happen.** All 24 browser `confirm()` and
+  `prompt()` boxes became in-app dialogs. Before, they asked "delete user
+  x?" or "Restart pod?" and were clicked through by reflex. Each dialog now
+  states the consequence and whether it can be undone. Dangerous ones focus
+  Cancel, not the action. What cannot be undone needs the name typed:
+  deleting a user or a folder, draining, scaling to 0, deleting a pod
+  nothing recreates, restarting TifEra's own pod. Prompts validate as you
+  type: replicas must be a whole number from 0 to 1000, chmod modes must be
+  octal or symbolic, and folder names cannot contain `/`. The roll-back
+  dialog lists the images the workload goes back to. On objects managed by
+  Argo CD, Flux or Helm, the GitOps warning is part of the same dialog
+  instead of a second pop-up.
+- **Restarting a pod says what replaces it.** "Its Deployment starts a
+  fresh copy" for a managed pod. For a bare pod, "Delete crashy for good?",
+  with the name typed, because nothing recreates it. Bulk restarts list the
+  pods and call out the ones without a controller.
+- **Tabs stay on one row.** The tab bar used to wrap into several rows.
+  Now Home has a fixed chip in front and only the tabs scroll, with faded
+  edges where more tabs are out of sight. The mouse wheel scrolls them.
+  With two or more tabs a "Close all" button appears. Right-clicking a tab
+  offers close, close others, close to the right and close all. Closing
+  several tabs asks first when that ends live shells.
+- **Errors read as sentences.** API failures map to plain messages: "Your
+  session has ended. Sign in again.", "Not allowed: ...", "Too many
+  attempts. Wait a minute...", "TifEra cannot be reached..."; Kubernetes
+  errors read "Kubernetes: ...". Error toasts stay until closed (each has a
+  ×), the same message is never stacked twice, and at most five show at
+  once. A kind the resource browser cannot list now explains why, in place.
+  When TifEra's ServiceAccount lacks the permission, it names the Helm
+  `rbac.extraReadResources` rule to add.
+- **Drain leaves pods without a controller alone unless forced.** Like
+  `kubectl drain`, see Fixed. The message after a drain says how many such
+  pods stayed. It stays on screen when some evictions were refused, and
+  says to drain again once the replacements are running.
 
 ### Fixed
 - **Draining a node deleted pods for good.** Drain evicted every pod that

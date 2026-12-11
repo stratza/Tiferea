@@ -35,6 +35,8 @@ function proceed(user, fresh = false) {
 
 // state.user is set here to avoid importing state before boot.
 import { state } from './state.js';
+import { confirmDialog } from './dialog.js';
+import { openHelp } from './help.js';
 function state_set(user) { state.user = user; }
 
 // -- screens ----------------------------------------------------------------
@@ -146,7 +148,11 @@ export async function logout() {
 }
 
 async function signOutEverywhere() {
-  if (!window.confirm('Sign out of TifEra in every browser where you are signed in?')) return;
+  if (!await confirmDialog({
+    title: 'Sign out everywhere?',
+    message: 'Every browser where you are signed in is signed out, this one included, and any shells you '
+      + 'have open there are closed. Use this if you signed in on a computer you no longer trust.',
+    confirmText: 'Sign out everywhere', danger: true })) return;
   try {
     await api('/api/auth/signout-all', { method: 'POST' });
     location.reload();
@@ -187,14 +193,16 @@ export function userMenu(user) {
       el('div', {},
         el('div', { class: 'menu-head-name', text: user.username }),
         el('div', { class: 'menu-head-sub', text: scopeSummary(user) }))),
+    item('shield', 'What can I do here?', () => openHelp('access')),
+    item('help', 'Help and shortcuts', () => openHelp()),
     admin ? item('users', 'Manage users', openUsers) : null,
-    admin ? el('div', { class: 'menu-sep' }) : null,
+    el('div', { class: 'menu-sep' }),
     user.anonymous ? null : item('power', 'Sign out everywhere', signOutEverywhere),
     item('logout', 'Sign out', logout, 'danger'));
 
   const btn = el('button', {
     class: 'account-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
-    title: 'Account', onclick: (e) => { e.stopPropagation(); toggle(); },
+    title: 'Your account: what your role allows, help, sign out', onclick: (e) => { e.stopPropagation(); toggle(); },
   },
   el('span', { class: `avatar ${avatarTone(user.username)}`, text: initials(user.username) }),
   el('span', { class: 'account-name', text: user.username }),
@@ -310,7 +318,11 @@ export async function openUsers() {
     return sel;
   }
   async function del(name) {
-    if (!window.confirm(`delete user ${name}?`)) return;
+    if (!await confirmDialog({
+      title: `Delete user ${name}?`,
+      message: [`${name} is signed out at once and can no longer sign in. Their open shells are closed.`,
+        'What they did stays in the action log. To give them access again you would have to add them anew.'],
+      confirmText: 'Delete user', danger: true, typeToConfirm: name })) return;
     try { await api(`/api/auth/users/${encodeURIComponent(name)}`, { method: 'DELETE' }); load(); }
     catch (e) { toast(e.message, 'error'); }
   }

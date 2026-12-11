@@ -424,7 +424,7 @@ export function openTopology() {
 
   function renderGraph() { drawGraph(); }
 
-  addTab({ id: TAB_ID, title: 'Topology', icon: 'topology', kind: 'topology', el: root,
+  addTab({ intro: 'topology', id: TAB_ID, title: 'Topology', icon: 'topology', kind: 'topology', el: root,
            restore: { kind: 'topology' } });
   refresh();
 }

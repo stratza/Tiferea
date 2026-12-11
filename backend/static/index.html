@@ -36,24 +36,29 @@
 
     <div id="workarea">
       <nav id="rail" aria-label="Primary">
-        <button class="ib rail-btn" data-view="home" data-icon="home" data-tip="Home" aria-label="Home"><span class="rail-badge hidden" id="home-badge"></span></button>
-        <button class="ib rail-btn" id="inv-btn" data-icon="layers" data-tip="Inventory" aria-label="Show or hide the inventory"></button>
-        <button class="ib rail-btn" data-open="pods" data-icon="table" data-tip="Pods" aria-label="Pods table"></button>
-        <button class="ib rail-btn" data-open="workloads" data-icon="stack" data-tip="Workloads" aria-label="Workloads"></button>
-        <button class="ib rail-btn" data-open="nodes" data-icon="server" data-tip="Nodes" aria-label="Nodes"></button>
-        <button class="ib rail-btn" data-open="browser" data-icon="grid" data-tip="Resources" aria-label="Resource browser"></button>
-        <span class="rail-sep"></span>
-        <button class="ib rail-btn" data-open="kubectl" data-icon="code" data-tip="kubectl" aria-label="kubectl console"></button>
-        <button class="ib rail-btn" data-open="metrics" data-icon="pulse" data-tip="Metrics" aria-label="Metrics"></button>
-        <button class="ib rail-btn" data-open="topology" data-icon="topology" data-tip="Topology" aria-label="Topology"></button>
-        <button class="ib rail-btn" data-open="events" data-icon="bell" data-tip="Events" aria-label="Cluster events"></button>
-        <button class="ib rail-btn" data-open="actions" data-icon="list" data-tip="Action log" aria-label="Action log"></button>
-        <button class="ib rail-btn" data-open="runbooks" data-icon="book" data-tip="Runbooks" aria-label="Runbooks"></button>
-        <button class="ib rail-btn" data-open="snippets" data-icon="scissors" data-tip="Snippets" aria-label="Snippets"></button>
-        <button class="ib rail-btn" data-open="recordings" data-icon="record" data-tip="Recordings" aria-label="Recordings"></button>
-        <button class="ib rail-btn" id="bcast-toggle" data-icon="broadcast" data-tip="Broadcast input" aria-label="Broadcast input to several terminals"></button>
+        <button class="ib rail-btn nav-item" data-view="home" data-icon="home" data-tip="Home" aria-label="Home"><span class="nav-label">Home</span><span class="rail-badge hidden" id="home-badge"></span></button>
+        <button class="ib rail-btn nav-item" id="inv-btn" data-icon="layers" data-tip="Show or hide the pod inventory" aria-label="Show or hide the pod inventory"><span class="nav-label">Pod inventory</span></button>
+        <div class="nav-group">Cluster</div>
+        <button class="ib rail-btn nav-item" data-open="pods" data-icon="table" data-tip="Pods" aria-label="Pods"><span class="nav-label">Pods</span></button>
+        <button class="ib rail-btn nav-item" data-open="workloads" data-icon="stack" data-tip="Workloads" aria-label="Workloads"><span class="nav-label">Workloads</span></button>
+        <button class="ib rail-btn nav-item" data-open="nodes" data-icon="server" data-tip="Nodes" aria-label="Nodes"><span class="nav-label">Nodes</span></button>
+        <button class="ib rail-btn nav-item" data-open="browser" data-icon="grid" data-tip="Resources (every kind)" aria-label="Resources (every kind)"><span class="nav-label">Resources</span></button>
+        <div class="nav-group">Observe</div>
+        <button class="ib rail-btn nav-item" data-open="metrics" data-icon="pulse" data-tip="Metrics" aria-label="Metrics"><span class="nav-label">Metrics</span></button>
+        <button class="ib rail-btn nav-item" data-open="topology" data-icon="topology" data-tip="Topology" aria-label="Topology"><span class="nav-label">Topology</span></button>
+        <button class="ib rail-btn nav-item" data-open="events" data-icon="bell" data-tip="Events" aria-label="Events"><span class="nav-label">Events</span></button>
+        <div class="nav-group">Tools</div>
+        <button class="ib rail-btn nav-item" data-open="kubectl" data-icon="code" data-tip="kubectl console" aria-label="kubectl console"><span class="nav-label">kubectl console</span></button>
+        <button class="ib rail-btn nav-item" data-open="runbooks" data-icon="book" data-tip="Runbooks" aria-label="Runbooks"><span class="nav-label">Runbooks</span></button>
+        <button class="ib rail-btn nav-item" data-open="snippets" data-icon="scissors" data-tip="Snippets" aria-label="Snippets"><span class="nav-label">Snippets</span></button>
+        <button class="ib rail-btn nav-item" id="bcast-toggle" data-icon="broadcast" data-tip="Broadcast input to several terminals" aria-label="Broadcast input to several terminals"><span class="nav-label">Broadcast</span></button>
+        <div class="nav-group">History</div>
+        <button class="ib rail-btn nav-item" data-open="actions" data-icon="list" data-tip="Action log" aria-label="Action log"><span class="nav-label">Action log</span></button>
+        <button class="ib rail-btn nav-item" data-open="recordings" data-icon="record" data-tip="Recordings" aria-label="Recordings"><span class="nav-label">Recordings</span></button>
         <span class="rail-spacer"></span>
-        <button class="ib rail-btn" id="settings-btn" data-icon="settings" data-tip="Settings" aria-label="Settings"></button>
+        <button class="ib rail-btn nav-item" id="help-btn" data-icon="help" data-tip="Help and shortcuts (?)" aria-label="Help and shortcuts (?)"><span class="nav-label">Help</span></button>
+        <button class="ib rail-btn nav-item" id="settings-btn" data-icon="settings" data-tip="Settings" aria-label="Settings"><span class="nav-label">Settings</span></button>
+        <button class="ib rail-btn nav-item" id="nav-collapse" data-icon="sidebar" data-tip="Collapse or expand the menu" aria-label="Collapse or expand the menu"><span class="nav-label">Collapse menu</span></button>
       </nav>
 
       <aside id="sidebar" aria-label="Inventory">

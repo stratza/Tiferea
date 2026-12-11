@@ -44,7 +44,7 @@ Two invariants define it:
 | 🏠 | **Home** | At-a-glance health: pods by status, CPU/memory vs allocatable, pods that need attention with one-click *Why?*/logs/shell/restart, live sessions, namespaces, recent activity |
 | 🩺 | **Diagnosis** | Every pod page opens with a plain-language verdict: OOMKilled, crash loops with exit-code meaning, image pull errors, missing ConfigMaps/Secrets, unschedulable (and why), failing probes, mount errors, evictions, lost nodes - each with a hint and a matching runbook |
 | 🚀 | **Workloads** | Deployments, StatefulSets, DaemonSets and CronJobs: rollout restart, scale, pause/resume, roll back to any revision, run a CronJob now, suspend; live pods, revision history, merged logs of every pod |
-| 🖥 | **Nodes** | Capacity and usage, conditions, taints, pods per node; cordon, uncordon and PDB-aware drain; optional root **node shell** (admin, off by default) |
+| 🖥 | **Nodes** | Capacity and usage, conditions, taints, pods per node; cordon, uncordon and PDB-aware drain with a preview of what moves (pods without a controller are kept unless you force it, like `kubectl drain`); optional root **node shell** (admin, off by default) |
 | 🗂 | **Resource browser** | Every API kind the cluster serves, CRDs included, discovered live; read-only YAML with Secrets excluded |
 | 📋 | **Pods table** | Sortable, filterable table of every pod: status, restarts, CPU/memory, node, age |
 | 📖 | **Runbooks** | Step-by-step troubleshooting guides with `{{parameters}}` beside the terminal; paste or run each step; starters included, editable by operators |
@@ -55,6 +55,7 @@ Two invariants define it:
 | 🕸 | **Topology** | Namespace overview cards → workload-aggregated Services→Workloads graph → click-to-focus with pods; search, problems-only filter, readable at any cluster size |
 | 👥 | **Multi-operator** | Presence badges, **shared sessions** (join a colleague's live shell), edit-conflict warnings |
 | 🔍 | **Command palette** | `Ctrl+K` to find pods/containers/resources/workloads or jump to any view |
+| 🧑‍🏫 | **Explains itself** | Labelled, grouped sidebar; a short intro on every page; a help center on `?` (tasks, what *your* role allows, shortcuts, glossary); confirmations that say what will happen, with the name typed for anything that cannot be undone |
 | ⎈ | **kubectl console** | Rancher-style in-cluster kubectl shell (bounded by TifEra's RBAC; admin-only by default) |
 | 🔐 | **Auth** | First-run admin in a k8s Secret, scrypt passwords, HMAC sessions; **OIDC single sign-on** with group → role mapping; **namespace-scoped roles** (e.g. operator in `payments`, viewer elsewhere) |
 | 🧾 | **Accountability** | Action log (JSONL export), every entry also as JSON on stdout and optionally to a webhook (Slack-compatible); optional session recording with in-browser playback |

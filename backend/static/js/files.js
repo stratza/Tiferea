@@ -6,6 +6,13 @@ import { api, client, el, fmtBytes, qsClient, sessionLabel, toast } from './util
 import { off, on } from './state.js';
 import { addTab, focusOrBlink } from './tabs.js';
 import { icon } from './icons.js';
+import { confirmDialog, promptDialog } from './dialog.js';
+
+const validName = (v) => (!v ? 'Enter a name.' : v.includes('/') ? 'A name cannot contain "/".'
+  : v === '.' || v === '..' ? 'Pick another name.' : null);
+// chmod accepts octal (644, 0755) or symbolic (u+x, go-w, a=r) modes.
+const validMode = (v) => (/^[0-7]{3,4}$/.test(v) || /^([ugoa]*[+=-][rwxXst]*)(,[ugoa]*[+=-][rwxXst]*)*$/.test(v)
+  ? null : 'Use octal like 644 or 755, or symbolic like u+x or go-w.');
 
 const CHUNK = 8 * 1024 * 1024;   // upload slice size
 
@@ -88,7 +95,8 @@ export function openFiles(namespace, pod, container, startPath = '/') {
     bookmarkSel,
     el('span', { class: 'toolbar-sep' }),
     el('button', { title: 'Create a folder here', onclick: async () => {
-      const name = window.prompt('New folder name:');
+      const name = await promptDialog({ title: 'New folder', message: `It is created in ${path}.`,
+        label: 'Folder name', confirmText: 'Create folder', validate: validName });
       if (!name) return;
       await op({ op: 'mkdir', path: joinPath(path, name) });
     } }, icon('folderPlus', 14), 'New folder'),
@@ -180,16 +188,27 @@ export function openFiles(namespace, pod, container, startPath = '/') {
                     href: `${base}/download?path=${encodeURIComponent(full)}&dir=1&${qsClient()}` }, icon('download', 15)),
       entry.type === 'file' ? act('eye', 'View', () => openViewer(full)) : null,
       entry.type === 'file' ? act('edit', 'Edit', () => openEditor(full)) : null,
-      act('tag', 'Rename', () => {
-        const to = window.prompt(`Rename ${entry.name} to (full path):`, full);
-        if (to && to !== full) op({ op: 'rename', path: full, to });
+      act('tag', 'Rename', async () => {
+        const to = await promptDialog({ title: `Rename ${entry.name}`, mono: true,
+          message: 'Give the new full path: change the folder part to move it too.',
+          label: 'New path', value: full, confirmText: 'Rename',
+          validate: (v) => (!v.startsWith('/') ? 'Start the path with /.' : v === full ? 'That is the current name.' : null) });
+        if (to) op({ op: 'rename', path: full, to });
       }),
-      act('lock', 'Change permissions of', () => {
-        const mode = window.prompt(`Chmod ${entry.name} (e.g. 644, u+x):`, '');
+      act('lock', 'Change permissions of', async () => {
+        const mode = await promptDialog({ title: `Permissions of ${entry.name}`, mono: true,
+          message: `Now ${entry.perms}. Octal (644 = owner writes, everyone reads; 755 = also executable) `
+            + 'or symbolic (u+x adds execute for the owner).',
+          label: 'New mode', placeholder: '644', confirmText: 'Apply', validate: validMode });
         if (mode) op({ op: 'chmod', path: full, mode });
       }),
-      act('trash', 'Delete', () => {
-        if (window.confirm(`delete ${full}${entry.type === 'dir' ? ' (recursively)' : ''}?`)) {
+      act('trash', 'Delete', async () => {
+        const dir = entry.type === 'dir';
+        if (await confirmDialog({
+          title: dir ? `Delete folder ${entry.name}?` : `Delete ${entry.name}?`,
+          message: [dir ? `${full} and everything inside it are deleted from the container.`
+            : `${full} is deleted from the container.`, 'There is no undo and no trash can.'],
+          confirmText: 'Delete', danger: true, typeToConfirm: dir ? entry.name : '' })) {
           op({ op: 'delete', path: full });
         }
       }, 'danger'));
@@ -305,8 +324,12 @@ export function openFiles(namespace, pod, container, startPath = '/') {
         toast(`saved ${p}`, 'info', 2500);
         load(path);
       } catch (e) {
-        if (e.status === 409 && window.confirm(
-            'This file changed underneath you since you opened it. Overwrite anyway?')) {
+        if (e.status === 409 && await confirmDialog({
+          title: 'This file changed since you opened it',
+          message: [`Something else wrote ${p} after you opened it: another person, or a process in the container.`,
+            'Saving now replaces those changes with yours. To keep both, cancel, copy your text, close and '
+            + 're-open the file, then merge.'],
+          confirmText: 'Overwrite with my version', danger: true })) {
           save(true);
         } else if (e.status !== 409) {
           toast(`save failed: ${e.message}`, 'error');

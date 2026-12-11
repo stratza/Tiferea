@@ -269,7 +269,7 @@ export function openMetrics() {
   }
 
   const onMetrics = () => { if (!closed) render(); };
-  addTab({ id: TAB_ID, title: 'Metrics', icon: 'pulse', kind: 'metrics', el: body,
+  addTab({ intro: 'metrics', id: TAB_ID, title: 'Metrics', icon: 'pulse', kind: 'metrics', el: body,
            restore: { kind: 'metrics' },
            onClose: () => { closed = true; off('metrics', onMetrics); destroyCharts(); } });
   on('metrics', onMetrics);

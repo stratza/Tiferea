@@ -6,6 +6,8 @@
 
 import { $, el } from './util.js';
 import { icon } from './icons.js';
+import { confirmDialog } from './dialog.js';
+import { introBar } from './help.js';
 
 const tabs = [];      // {id, title, icon, kind, el, onClose, onShow, onHide, restore}
 const changeListeners = [];
@@ -70,6 +72,13 @@ export function focusOrBlink(id) {
 }
 
 export function addTab(tab) {
+  // A page that explains itself: its intro bar sits above the view until the
+  // user dismisses it (tab.intro names an entry in help.js SCREENS).
+  const intro = tab.intro ? introBar(tab.intro) : null;
+  if (intro) {
+    tab.el.classList.add('view-body');
+    tab.el = el('div', { class: 'panel-wrap' }, intro, tab.el);
+  }
   tabs.push(tab);
   tab.el.classList.add('panel');
   tab.el.addEventListener('mousedown', () => {
@@ -113,6 +122,43 @@ export function closeTab(id) {
   if (tabs.length <= 1 && layout > 1) { setLayout(1); fireChange(); return; }
   apply();
   fireChange();
+}
+
+const LIVE_KINDS = new Set(['terminal', 'kubectl']);
+
+// Close several tabs at once; asks first when that would end live shells.
+async function closeMany(ids) {
+  const live = ids.map(findTab).filter((t) => t && LIVE_KINDS.has(t.kind));
+  if (live.length && !await confirmDialog({
+    title: `Close ${ids.length} tab${ids.length === 1 ? '' : 's'}?`,
+    message: `${live.length} of them ${live.length === 1 ? 'is a terminal' : 'are terminals'}: closing ends `
+      + `${live.length === 1 ? 'that shell' : 'those shells'} and anything still running in ${live.length === 1 ? 'it' : 'them'}.`,
+    confirmText: 'Close tabs', danger: true })) return;
+  ids.forEach(closeTab);
+}
+
+function tabMenu(e, id) {
+  e.preventDefault();
+  document.querySelector('.tab-menu')?.remove();
+  const i = tabs.findIndex((t) => t.id === id);
+  const item = (label, ico, ids) => el('button', {
+    class: 'menu-item', role: 'menuitem', disabled: ids.length ? null : '',
+    onclick: () => { menu.remove(); closeMany(ids); },
+  }, icon(ico, 14), label);
+  const menu = el('div', { class: 'tab-menu', role: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
+    item('Close', 'close', [id]),
+    item('Close other tabs', 'minus', tabs.filter((t) => t.id !== id).map((t) => t.id)),
+    item('Close tabs to the right', 'chevronRight', tabs.slice(i + 1).map((t) => t.id)),
+    el('div', { class: 'menu-sep' }),
+    item('Close all tabs', 'trash', tabs.map((t) => t.id)));
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  if (r.right > innerWidth - 8) menu.style.left = `${innerWidth - r.width - 8}px`;
+  const away = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('mousedown', away); } };
+  setTimeout(() => document.addEventListener('mousedown', away));
+  document.addEventListener('keydown', function esc(ev) {
+    if (ev.key === 'Escape') { menu.remove(); document.removeEventListener('keydown', esc); }
+  });
 }
 
 export function setTitle(id, title) {
@@ -191,6 +237,11 @@ function layoutBtn(n, glyph, title) {
 
 function renderBar() {
   const bar = $('#tabbar');
+  // Home is not a tab, but it lives "behind" them: a fixed chip in front
+  // says where it is and brings it back.
+  const homeChip = el('button', {
+    class: `tab-home ${isHomeVisible() ? 'active' : ''}`, title: 'Home: the cluster overview',
+    onclick: showHome }, icon('home', 14), 'Home');
   const tabEls = tabs.map((t) => {
     const s = slots.indexOf(t.id);
     return el('div', {
@@ -202,6 +253,7 @@ function renderBar() {
       // Middle-click (scroll-wheel button) closes the tab, like a browser.
       onmousedown: (e) => { if (e.button === 1) e.preventDefault(); },
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } },
+      oncontextmenu: (e) => tabMenu(e, t.id),
     },
     t.icon ? icon(t.icon, 14) : null,
     el('span', { class: 'tab-title', text: t.title }),
@@ -215,7 +267,46 @@ function renderBar() {
   const showCtl = tabs.length >= 2 || layout > 1;
   const ctl = showCtl ? el('div', { class: 'layout-ctl', role: 'group', 'aria-label': 'Layout' },
     layoutBtn(1, 'split1', 'Single pane (tabs)'),
-    layoutBtn(2, 'split2', 'Split in two'),
+    layoutBtn(2, 'split2', 'Split in two side by side'),
     layoutBtn(4, 'split4', 'Four panes')) : null;
-  bar.replaceChildren(...tabEls, ...(ctl ? [ctl] : []));
+  const closeAll = tabs.length >= 2 ? el('button', {
+    class: 'sm ghost', title: 'Close every tab (right-click a tab for more)',
+    onclick: () => closeMany(tabs.map((t) => t.id)) }, icon('close', 12), 'Close all') : null;
+  const hint = tabs.length ? null
+    : el('span', { class: 'tab-hint', text: 'Pages, shells and logs you open appear here as tabs.' });
+  // Home and the tools stay put; only the tabs scroll, with faded edges
+  // where more tabs are out of sight.
+  const strip = el('div', { class: 'tab-strip', onscroll: () => markOverflow(strip) }, ...tabEls, hint);
+  bar.replaceChildren(homeChip, el('span', { class: 'tab-divider' }), strip,
+    ...((ctl || closeAll) ? [el('div', { class: 'tab-tools' }, closeAll, ctl)] : []));
+  const active = strip.querySelector('.tab.active');
+  if (active) {
+    const a = active.offsetLeft - strip.offsetLeft;
+    if (a < strip.scrollLeft) strip.scrollLeft = a - 16;
+    else if (a + active.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollLeft = a + active.offsetWidth - strip.clientWidth + 16;
+    }
+  }
+  markOverflow(strip);
 }
+
+function markOverflow(strip) {
+  strip.classList.toggle('more-left', strip.scrollLeft > 2);
+  strip.classList.toggle('more-right', strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2);
+}
+
+// A vertical wheel scrolls the tab strip sideways.
+document.getElementById('tabbar')?.addEventListener('wheel', (e) => {
+  const strip = e.currentTarget.querySelector('.tab-strip');
+  if (strip && Math.abs(e.deltaY) > Math.abs(e.deltaX) && strip.scrollWidth > strip.clientWidth) {
+    strip.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }
+}, { passive: false });
+window.addEventListener('resize', () => {
+  const strip = document.querySelector('#tabbar .tab-strip');
+  if (strip) markOverflow(strip);
+});
+
+// Draw the bar at start-up: the Home chip and the hint show before any tab exists.
+renderBar();

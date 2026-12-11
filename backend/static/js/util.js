@@ -62,23 +62,64 @@ export function memToBytes(q) {
   return Number.isNaN(n) ? null : n;
 }
 
+// What an HTTP failure means for the user, when the server gives no detail
+// (or a detail that only makes sense with this context in front of it).
+const STATUS_TEXT = {
+  401: 'Your session has ended. Sign in again.',
+  403: 'You do not have permission to do that.',
+  404: 'Not found. It may have been deleted or renamed.',
+  409: 'Someone else changed this in the meantime. Reload and try again.',
+  413: 'That is too large.',
+  422: 'The request was not valid.',
+  429: 'Too many attempts. Wait a minute, then try again.',
+  502: 'Kubernetes returned an error.',
+  503: 'TifEra is not ready yet. Try again in a moment.',
+  504: 'Kubernetes took too long to answer. Try again.',
+};
+
+export function friendlyError(status, detail) {
+  if (status === 401) return STATUS_TEXT[401];
+  if (status === 403) return detail && detail !== 'Forbidden' ? `Not allowed: ${detail}` : STATUS_TEXT[403];
+  if (status === 502 && detail) return detail.replace(/^K8s API( error)?: /, 'Kubernetes: ');
+  return detail || STATUS_TEXT[status] || `Request failed (HTTP ${status}).`;
+}
+
 export async function api(path, opts = {}) {
-  const resp = await fetch(path, opts);
+  let resp;
+  try {
+    resp = await fetch(path, opts);
+  } catch {
+    const err = new Error('TifEra cannot be reached. Check your network (or that the port-forward is still running).');
+    err.status = 0;
+    throw err;
+  }
   if (!resp.ok) {
-    let detail = resp.statusText;
-    try { detail = (await resp.json()).detail || detail; } catch { /* not json */ }
-    const err = new Error(detail);
+    let detail = '';
+    try { detail = (await resp.json()).detail || ''; } catch { /* not json */ }
+    // FastAPI reports invalid parameters as a list of objects.
+    if (typeof detail !== 'string') detail = '';
+    const err = new Error(friendlyError(resp.status, detail));
     err.status = resp.status;
+    err.detail = detail;
     throw err;
   }
   const ct = resp.headers.get('content-type') || '';
   return ct.includes('json') ? resp.json() : resp.text();
 }
 
+// Info and warnings fade; errors stay until closed, so none is missed. The
+// same message is never stacked twice.
 export function toast(msg, kind = 'info', ms = 6000) {
-  const t = el('div', { class: `toast ${kind}`, text: msg });
-  $('#toasts').append(t);
-  setTimeout(() => t.remove(), ms);
+  const box = $('#toasts');
+  for (const t of box.children) {
+    if (t.dataset.msg === msg) { t.remove(); break; }
+  }
+  const t = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status', 'data-msg': msg },
+    el('span', { class: 'toast-text', text: msg }),
+    el('button', { class: 'toast-close', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '×'));
+  box.append(t);
+  while (box.children.length > 5) box.firstElementChild.remove();
+  if (kind !== 'error') setTimeout(() => t.remove(), Math.max(ms, kind === 'warn' ? 8000 : ms));
 }
 
 export function wsUrl(path) {
@@ -120,14 +161,6 @@ export function clientLabel() {
 export function setClientName(name) {
   client.name = (name || '').trim();
   localStorage.setItem('tifera.clientName', client.name);
-}
-
-export function promptNameOnce() {
-  if (localStorage.getItem('tifera.namePrompted')) return;
-  localStorage.setItem('tifera.namePrompted', '1');
-  const n = window.prompt(
-    'Pick a display name other operators will see (optional, editable anytime):', '');
-  if (n) setClientName(n);
 }
 
 export const qsClient = () =>

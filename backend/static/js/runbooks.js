@@ -6,6 +6,7 @@
 import { api, el, toast } from './util.js';
 import { activate, addTab, findTab } from './tabs.js';
 import { icon } from './icons.js';
+import { confirmDialog } from './dialog.js';
 
 const PARAM_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,39})\s*\}\}/g;
 const CONTEXT = ['namespace', 'pod', 'container'];
@@ -148,7 +149,8 @@ export function openRunbooks() {
       } catch (e) { toast(`save failed: ${e.message}`, 'error'); }
     }
     async function del() {
-      if (!window.confirm(`Delete runbook "${rb.title}"?`)) return;
+      if (!await confirmDialog({ title: `Delete the runbook "${rb.title}"?`, danger: true, confirmText: 'Delete',
+        message: 'It is removed for everyone. Diagnosis findings stop offering it.' })) return;
       try {
         await api(`/api/runbooks/${rb.id}`, { method: 'DELETE' });
         invalidateRunbooks();
@@ -183,6 +185,6 @@ export function openRunbooks() {
 
   editor.replaceChildren(empty());
   const root = el('div', { class: 'rb-root' }, listBox, editor);
-  addTab({ id: TAB_ID, title: 'Runbooks', icon: 'book', kind: 'tools', el: root, restore: { kind: 'runbooks' } });
+  addTab({ intro: 'runbooks', id: TAB_ID, title: 'Runbooks', icon: 'book', kind: 'tools', el: root, restore: { kind: 'runbooks' } });
   load();
 }

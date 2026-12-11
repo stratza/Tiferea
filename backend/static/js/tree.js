@@ -4,13 +4,14 @@
 // Containers render as chips; presence, join-shared, bulk-select all live here.
 
 import { $, api, el, fmtAge, qsClient, sessionLabel, toast } from './util.js';
-import { canOperateIn, isMine, isSelfPod, on, state } from './state.js';
+import { canOperate, canOperateIn, isMine, isSelfPod, on, state } from './state.js';
 import { joinSession, openTerminal } from './terminal.js';
 import { openLogs } from './logsview.js';
 import { openFiles } from './files.js';
 import { openPod } from './podpanel.js';
 import { icon } from './icons.js';
 import { healthTone, isFinished, isIssue, isRunning } from './pods.js';
+import { confirmDialog, itemList } from './dialog.js';
 
 let filter = '';
 let statusFilter = localStorage.getItem('tifera.statusFilter') || 'all';
@@ -68,11 +69,18 @@ function clearSelection() { selected.clear(); render(); }
 async function bulkRestart() {
   const pods = selectedPods();
   if (!pods.length) return;
-  if (!window.confirm(
-      `Restart ${pods.length} pod(s)? Each is deleted and rescheduled by its controller.`)) return;
-  if (pods.some((p) => isSelfPod(p.namespace, p.name)) && !window.confirm(
-      'One of these is the TifEra console pod - restarting it will terminate your '
-      + 'console and every open session. Proceed?')) return;
+  const bare = pods.filter((p) => !p.controller);
+  const self = pods.some((p) => isSelfPod(p.namespace, p.name));
+  if (!await confirmDialog({
+    title: `Restart ${pods.length} pod${pods.length === 1 ? '' : 's'}?`, danger: true,
+    message: ['Each pod is deleted and its controller starts a fresh copy.',
+      self ? 'One of them is the TifEra console itself: your console and every open session stop until it is back.' : null]
+      .filter(Boolean),
+    details: itemList('Pods', pods.map((p) => el('span', { class: 'mono', text: `${p.namespace}/${p.name}` }))),
+    extra: bare.length ? itemList(`${bare.length} have no controller and will be gone for good`,
+      bare.map((p) => el('span', { class: 'mono', text: `${p.namespace}/${p.name}` }))) : null,
+    confirmText: `Restart ${pods.length}`,
+    typeToConfirm: bare.length || self || pods.length > 5 ? String(pods.length) : '' })) return;
   let ok = 0; let fail = 0;
   for (const p of pods) {
     try { await api(`/api/pods/${p.namespace}/${p.name}?${qsClient()}`, { method: 'DELETE' }); ok++; }
@@ -82,9 +90,10 @@ async function bulkRestart() {
   clearSelection();
 }
 
-function bulkShells() {
+async function bulkShells() {
   const pods = selectedPods();
-  if (pods.length > 8 && !window.confirm(`Open ${pods.length} shells at once?`)) return;
+  if (pods.length > 8 && !await confirmDialog({ title: `Open ${pods.length} shells at once?`,
+    message: 'One terminal tab opens per pod, in its first container.', confirmText: `Open ${pods.length} shells` })) return;
   for (const p of pods) { const c = p.containers[0]; if (c) openTerminal(p.namespace, p.name, c.name); }
   clearSelection();
 }
@@ -121,7 +130,18 @@ function renderControls(counts) {
     onclick: () => setStatus(v),
   }, label, n != null ? el('span', { class: 'seg-count', text: String(n) }) : null);
 
+  // How to use the list, until dismissed: the container chips are the
+  // shell buttons, which is not obvious from looking at them.
+  const hint = localStorage.getItem('tifera.invHintDone') ? null : el('div', { class: 'inv-hint' },
+    icon('info', 14),
+    el('span', { text: canOperate()
+      ? 'Click a container (the chip under a pod) to open a shell. Hover it for logs and files. '
+        + 'Click a pod name for its details.'
+      : 'Click a pod name for its details: status, diagnosis, usage and events.' }),
+    el('button', { class: 'ib', title: 'Hide this tip', 'aria-label': 'Hide this tip',
+      onclick: () => { localStorage.setItem('tifera.invHintDone', '1'); render(); } }, icon('close', 12)));
   $('#inv-controls').replaceChildren(
+    ...(hint ? [hint] : []),
     el('div', { class: 'seg' },
       seg('all', 'All', counts.total),
       seg('running', 'Running', counts.running),

@@ -79,7 +79,18 @@ export function openBrowser() {
     } catch (e) {
       items = [];
       note.textContent = '';
-      toast(`${current.kind}: ${e.message}`, 'error');
+      renderItems();
+      // Say why the list is empty, in place, instead of an empty table.
+      const sa = /ServiceAccount is not allowed/.test(e.detail || '');
+      tbody.replaceChildren(el('tr', {}, el('td', { colspan: 4, class: 'pad' },
+        el('div', { class: 'strong', text: sa ? `TifEra itself may not read ${current.plural}`
+          : e.status === 403 ? `Your role cannot list ${current.kind} here` : `Could not list ${current.kind}` }),
+        el('div', { class: 'muted', text: sa
+          ? 'Its ServiceAccount has no "list" permission on this kind. An admin can add it: in Helm, '
+            + `rbac.extraReadResources (apiGroups ["${current.group || ''}"], resources ["${current.plural}"], verbs get + list); `
+            + 'with the plain manifest, a rule in the tifera ClusterRole.'
+          : e.message }))));
+      return;
     }
     renderItems();
   }
@@ -104,7 +115,7 @@ export function openBrowser() {
 
   fillNamespaces();
   renderItems();
-  addTab({ id: TAB_ID, title: 'Resources', icon: 'grid', kind: 'tools', el: root, restore: { kind: 'browser' } });
+  addTab({ intro: 'browser', id: TAB_ID, title: 'Resources', icon: 'grid', kind: 'tools', el: root, restore: { kind: 'browser' } });
   loadKinds();
 }
 

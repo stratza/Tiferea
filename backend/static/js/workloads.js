@@ -11,7 +11,8 @@ import { healthTone, selectorMatches, statusText } from './pods.js';
 import { openPod } from './podpanel.js';
 import { openDescribe } from './describe.js';
 import { openWorkloadLogs } from './logsview.js';
-import { confirmManaged, managedBanner } from './managed.js';
+import { confirmManaged, managedBanner, managedNote } from './managed.js';
+import { confirmDialog, itemList, promptDialog } from './dialog.js';
 
 export const WORKLOAD_ICON = { Deployment: 'box', StatefulSet: 'stack', DaemonSet: 'satellite', CronJob: 'history' };
 const KIND_ORDER = ['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob'];
@@ -104,7 +105,7 @@ export function openWorkloads(opts = {}) {
         tbody)));
 
   fillNamespaces();
-  addTab({ id: TAB_ID, title: 'Workloads', icon: 'stack', kind: 'tools', el: root,
+  addTab({ intro: 'workloads', id: TAB_ID, title: 'Workloads', icon: 'stack', kind: 'tools', el: root,
            restore: { kind: 'workloads' },
            onShow: () => { if (!timer) timer = setInterval(load, 15000); },
            onHide: () => { clearInterval(timer); timer = null; },
@@ -168,31 +169,47 @@ export function openWorkload(kind, namespace, name) {
         live.map((p) => ({ name: p.name, containers: p.containers.map((c) => c.name) })))));
     }
     if (has('run')) {
-      out.push(btn('play', 'Run now', () => {
-        if (window.confirm(`Start a Job from CronJob ${name} now?`)) act('run', {}, 'run now');
+      out.push(btn('play', 'Run now', async () => {
+        if (await confirmDialog({ title: `Run ${name} now?`, confirmText: 'Start the job',
+          message: 'A Job starts right away, outside the schedule. The schedule itself does not change, '
+            + 'and the next scheduled run still happens.' })) act('run', {}, 'run now');
       }));
     }
     if (has('suspend') && !w.suspended) out.push(btn('pause', 'Suspend', () => act('suspend')));
     if (kind === 'CronJob' && has('resume') && w.suspended) out.push(btn('play', 'Resume', () => act('resume')));
     if (has('scale')) {
-      out.push(btn('scale', 'Scale', () => {
-        const v = window.prompt(`Replicas for ${name} (now ${w.desired}):`, String(w.desired));
-        if (v === null || v.trim() === '') return;
-        if (!confirmManaged(w.managedBy, 'Scale')) return;
-        act('scale', { replicas: Number(v) }, 'scale');
+      out.push(btn('scale', 'Scale', async () => {
+        const v = await promptDialog({ title: `Scale ${name}`, label: 'Number of replicas (pods)', type: 'number',
+          message: [`It runs ${w.desired} now. Each replica is one more copy of the pod.`, managedNote(w.managedBy)]
+            .filter(Boolean),
+          value: String(w.desired), confirmText: 'Scale',
+          validate: (s) => (!/^\d+$/.test(s) ? 'Enter a whole number.' : Number(s) > 1000 ? 'At most 1000.'
+            : Number(s) === w.desired ? `It already runs ${w.desired}.` : null) });
+        if (v === null) return;
+        const n = Number(v);
+        if (n === 0 && !await confirmDialog({ title: `Stop every pod of ${name}?`, danger: true,
+          message: 'Scaling to 0 removes all of its pods: whatever it serves is down until you scale it up again.',
+          confirmText: 'Scale to 0', typeToConfirm: name })) return;
+        act('scale', { replicas: n }, 'scale');
       }));
     }
     if (kind === 'Deployment' && has('pause') && !w.paused) {
-      out.push(btn('pause', 'Pause rollout', () => { if (confirmManaged(w.managedBy, 'Pause')) act('pause'); }));
+      out.push(btn('pause', 'Pause rollout', async () => {
+        if (await confirmManaged(w.managedBy, 'Pause the rollout')) act('pause');
+      }));
     }
     if (kind === 'Deployment' && has('resume') && w.paused) out.push(btn('play', 'Resume rollout', () => act('resume')));
     if (['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)) {
       out.push(btn('file', 'YAML', () => openDescribe(kind, namespace, name)));
     }
     if (has('restart')) {
-      out.push(btn('restart', 'Restart', () => {
-        if (window.confirm(`Rollout restart ${kind} ${namespace}/${name}? Pods are replaced `
-          + 'one by one following the update strategy.')) act('restart', {}, 'restart');
+      out.push(btn('restart', 'Restart', async () => {
+        const single = (w.desired ?? 0) <= 1 && kind !== 'DaemonSet';
+        if (await confirmDialog({ title: `Restart ${name}?`, danger: true, confirmText: 'Restart',
+          message: [`Every pod of this ${kind} is replaced with a fresh one, one at a time, following its update `
+            + 'strategy. Use it to pick up a changed ConfigMap or Secret, or to clear a stuck state.',
+          single ? 'It has a single replica, so expect a short interruption while the new pod starts.'
+            : 'With more than one replica it stays available throughout.'] })) act('restart', {}, 'restart');
       }, 'danger'));
     }
     return out;
@@ -288,9 +305,13 @@ export function openWorkload(kind, namespace, name) {
         el('td', { class: 'muted', text: h.changeCause || '–' }),
         el('td', { class: 'muted nowrap', text: `${fmtAge(h.createdAt)} ago` }),
         el('td', {}, op && !h.current && w.actions.includes('undo')
-          ? el('button', { class: 'sm', onclick: () => {
-            if (!window.confirm(`Roll ${name} back to revision ${h.revision} (${h.images.join(', ')})?`)) return;
-            if (!confirmManaged(w.managedBy, 'Roll back')) return;
+          ? el('button', { class: 'sm', onclick: async () => {
+            if (!await confirmDialog({ title: `Roll ${name} back to revision ${h.revision}?`, danger: true,
+              confirmText: 'Roll back',
+              message: `Its pods are replaced, one by one, with the version from revision ${h.revision} `
+                + `(${fmtAge(h.createdAt)} old). This becomes a new revision, so you can roll forward again later.`,
+              details: itemList('Images after the roll-back', h.images.map((i) => el('span', { class: 'mono', text: i }))),
+              extra: managedNote(w.managedBy) })) return;
             act('undo', { revision: h.revision }, 'roll back');
           } }, icon('undo', 13), 'Roll back') : null))))));
   }

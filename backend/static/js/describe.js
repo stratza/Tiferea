@@ -74,7 +74,7 @@ export function openDescribe(kind, namespace, name) {
   }
 
   async function apply() {
-    if (!confirmManaged(managedBy, 'Apply this edit')) return;
+    if (!await confirmManaged(managedBy, 'Apply this edit')) return;
     try {
       await api(url, { method: 'PUT', headers: { 'Content-Type': 'text/yaml' }, body: editor.value });
       toast(`applied ${kind}/${name}`, 'info');

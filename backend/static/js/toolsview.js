@@ -43,7 +43,7 @@ export function openActions() {
       toast(`action log failed: ${e.message}`, 'error');
     }
   }
-  addTab({ id: TAB_ID, title: 'Action log', icon: 'list', kind: 'tools', el: root, restore: { kind: 'actions' } });
+  addTab({ intro: 'actions', id: TAB_ID, title: 'Action log', icon: 'list', kind: 'tools', el: root, restore: { kind: 'actions' } });
   load();
 }
 
@@ -97,7 +97,7 @@ export function openEventsFeed() {
   }
 
   addTab({
-    id: TAB_ID, title: 'Events', icon: 'bell', kind: 'tools', el: root, restore: { kind: 'events' },
+    intro: 'events', id: TAB_ID, title: 'Events', icon: 'bell', kind: 'tools', el: root, restore: { kind: 'events' },
     onShow: () => { timer = setInterval(load, 10000); },
     onHide: () => clearInterval(timer),
     onClose: () => clearInterval(timer),
@@ -153,6 +153,6 @@ export function openSnippets() {
       toast(`snippets failed: ${e.message}`, 'error');
     }
   }
-  addTab({ id: TAB_ID, title: 'Snippets', icon: 'scissors', kind: 'tools', el: root, restore: { kind: 'snippets' } });
+  addTab({ intro: 'snippets', id: TAB_ID, title: 'Snippets', icon: 'scissors', kind: 'tools', el: root, restore: { kind: 'snippets' } });
   load();
 }
